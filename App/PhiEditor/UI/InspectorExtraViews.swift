@@ -319,14 +319,14 @@ struct ToolsInspector: View {
                 }
                 .buttonStyle(SecondaryButtonStyle())
             }
-            if let plan {
-                if plan.unsupported.isEmpty {
+            if let current = plan {
+                if current.unsupported.isEmpty {
                     Text("此转换不会丢失已建模的属性。").font(Design.tiny).foregroundStyle(Design.ok)
                 } else {
-                    Text("以下属性无法表示（受影响对象 \(plan.affectedObjects)）：")
+                    Text("以下属性无法表示（受影响对象 \(current.affectedObjects)）：")
                         .font(Design.tiny)
                         .foregroundStyle(Design.warn)
-                    ForEach(plan.unsupported, id: \.self) { item in
+                    ForEach(current.unsupported, id: \.self) { item in
                         Text("· \(item)").font(Design.tiny).foregroundStyle(Design.textDim)
                     }
                 }

@@ -1,5 +1,6 @@
 import MetalKit
 import simd
+import SwiftUI
 import UIKit
 import EditorCore
 

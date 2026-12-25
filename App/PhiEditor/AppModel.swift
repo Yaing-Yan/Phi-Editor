@@ -402,13 +402,13 @@ final class AppModel: ObservableObject {
 
     func deleteSelection() {
         guard !selection.isEmpty else { return }
-        if let note = sel.note {
+        if let note = selection.note {
             edit(["cmd": "delete_note", "line": note.line, "index": note.index])
             selection.note = nil
-        } else if let line = sel.line {
+        } else if let line = selection.line {
             edit(["cmd": "delete_line", "index": line])
             selection = SelectionRef()
-        } else if let block = sel.block {
+        } else if let block = selection.block {
             edit(["cmd": "delete_block", "index": block])
             selection = SelectionRef()
         }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import EditorCore
 
 /// Full-screen play mode. It uses the same runtime snapshot as the editor, so

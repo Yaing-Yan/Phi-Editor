@@ -71,7 +71,7 @@ struct EventInspector: View {
                         Text("缓动").font(Design.tiny).foregroundStyle(Design.textFaint)
                         Picker("缓动", selection: Binding(
                             get: { event.easingType },
-                            set: { setField(event, "easingType", $0) }
+                            set: { setField(event, "easingType", Double($0)) }
                         )) {
                             ForEach(1...29, id: \.self) { i in
                                 Text("\(i) \(easingName(i))").tag(i)

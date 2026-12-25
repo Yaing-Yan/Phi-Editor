@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import EditorCore
 
 /// Immersive recording: play the chart and record notes with real touches.

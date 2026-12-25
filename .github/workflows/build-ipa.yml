@@ -40,7 +40,8 @@ jobs:
 
   swift-logic-tests:
     name: Swift logic tests (Linux)
-    runs-on: ubuntu-latest
+    # Pinned: setup-swift does not support the newest Ubuntu release yet.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

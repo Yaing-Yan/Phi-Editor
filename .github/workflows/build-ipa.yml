@@ -13,7 +13,6 @@ concurrency:
 env:
   # Pin the toolchain versions the build was verified with.
   RUST_TOOLCHAIN: stable
-  XCODE_VERSION: "16.2"
 
 jobs:
   core-tests:
@@ -75,11 +74,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
-      - name: Select Xcode
+      - name: Check the iOS toolchain
+        # Use the runner's default Xcode: pinned images may not have the iOS
+        # platform installed, which makes xcodebuild fail with
+        # "iOS <version> is not installed".
         run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app" || true
           xcodebuild -version
-          xcrun -sdk iphoneos -show-sdk-path
+          SDK="$(xcrun -sdk iphoneos -show-sdk-path)"
+          echo "iPhoneOS SDK: $SDK"
+          test -d "$SDK" || { echo "FAIL: no iPhoneOS SDK"; exit 1; }
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Build the Rust core for iOS arm64

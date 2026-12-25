@@ -67,8 +67,10 @@ jobs:
 
   ios:
     name: Build Phi-Editor-unsigned.ipa
-    runs-on: macos-15
-    needs: [core-tests, swift-logic-tests]
+    # macOS runners queue for a long time on private repositories. The newest
+    # image is used because the older ones are also busy, and the iOS job no
+    # longer waits for the Linux jobs: it runs as soon as a runner is free.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

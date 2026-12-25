@@ -71,6 +71,11 @@ jobs:
     # image is used because the older ones are also busy, and the iOS job no
     # longer waits for the Linux jobs: it runs as soon as a runner is free.
     runs-on: macos-26
+    env:
+      # xcodebuild re-evaluates Package.swift, so the extra product and the
+      # absolute static-library path must be visible to every step.
+      PHI_EXPORT_CORE_PRODUCT: "1"
+      PHI_CORE_LIB_DIR: ${{ github.workspace }}/Core/lib/ios
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -93,9 +98,6 @@ jobs:
           Scripts/build-core.sh ios 2>&1 | tee core-ios.log
           ls -l Core/lib/ios/libphi_core.a
       - name: Generate the Xcode project
-        env:
-          PHI_EXPORT_CORE_PRODUCT: "1"
-          PHI_CORE_LIB_DIR: ${{ github.workspace }}/Core/lib/ios
         run: xcodegen generate
       - name: Build the app (unsigned, arm64, Release)
         run: |

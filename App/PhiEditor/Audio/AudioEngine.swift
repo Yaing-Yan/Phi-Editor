@@ -9,6 +9,7 @@ import EditorCore
 /// a frame counter: `chartTime = startOffset + sourceSamplesConsumed / rate`.
 /// When no audio is loaded the engine falls back to the host clock so the
 /// preview still advances while editing.
+@MainActor
 final class AudioEngine: ObservableObject {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -46,10 +47,6 @@ final class AudioEngine: ObservableObject {
         engine.connect(player, to: timePitch, format: nil)
         engine.connect(timePitch, to: reverblessMixer, format: nil)
         engine.connect(reverblessMixer, to: engine.mainMixerNode, format: nil)
-    }
-
-    deinit {
-        if engine.isRunning { engine.stop() }
     }
 
     /// Load a music file. Supports everything AVFoundation can decode
@@ -160,49 +157,52 @@ final class AudioEngine: ObservableObject {
 
     // MARK: - Waveform
 
+    /// Decode the waveform in the background and publish peaks on the main
+    /// actor. The heavy work is `nonisolated` and returns only `[Float]`, so no
+    /// reference to this object crosses an isolation boundary.
     private func buildWaveform(url: URL, buckets: Int) {
-        let sr = sampleRate
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            do {
-                let f = try AVAudioFile(forReading: url)
-                let total = f.length
-                guard total > 0 else { return }
-                let perBucket = max(1, Int(total) / buckets)
-                var out: [Float] = []
-                out.reserveCapacity(buckets)
-                var frame: AVAudioFramePosition = 0
-                let chunk: AVAudioFrameCount = 8192
-                var carry: Float = 0
-                while frame < total {
-                    let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunk), total - frame))
-                    guard let buffer = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: toRead) else { break }
-                    try f.read(into: buffer, frameCount: toRead)
-                    guard let data = buffer.floatChannelData?[0] else { break }
-                    let count = Int(buffer.frameLength)
-                    for i in 0..<count {
-                        let v = abs(data[i])
-                        if v > carry { carry = v }
-                        if (Int(frame) + i) % perBucket == 0 {
-                            out.append(carry)
-                            carry = 0
-                        }
-                    }
-                    frame += AVAudioFramePosition(count)
-                    if count == 0 { break }
-                }
-                if !out.isEmpty {
-                    let maxValue = out.max() ?? 1
-                    let normalised = out.map { maxValue > 0 ? $0 / maxValue : 0 }
-                    DispatchQueue.main.async {
-                        self.peaks = normalised
-                        self.waveformProgress = 1
-                    }
-                }
-            } catch {
-                DispatchQueue.main.async { self.waveformProgress = 1 }
+        Task.detached(priority: .utility) {
+            let peaks = Self.computePeaks(url: url, buckets: buckets)
+            await MainActor.run {
+                self.peaks = peaks
+                self.waveformProgress = 1
             }
-            _ = sr
+        }
+    }
+
+    private nonisolated static func computePeaks(url: URL, buckets: Int) -> [Float] {
+        do {
+            let f = try AVAudioFile(forReading: url)
+            let total = f.length
+            guard total > 0 else { return [] }
+            let perBucket = max(1, Int(total) / buckets)
+            var out: [Float] = []
+            out.reserveCapacity(buckets)
+            var frame: AVAudioFramePosition = 0
+            let chunk: AVAudioFrameCount = 8192
+            var carry: Float = 0
+            while frame < total {
+                let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunk), total - frame))
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: toRead) else { break }
+                try f.read(into: buffer, frameCount: toRead)
+                guard let data = buffer.floatChannelData?[0] else { break }
+                let count = Int(buffer.frameLength)
+                for i in 0..<count {
+                    let v = abs(data[i])
+                    if v > carry { carry = v }
+                    if (Int(frame) + i) % perBucket == 0 {
+                        out.append(carry)
+                        carry = 0
+                    }
+                }
+                frame += AVAudioFramePosition(count)
+                if count == 0 { break }
+            }
+            guard !out.isEmpty else { return [] }
+            let maxValue = out.max() ?? 1
+            return out.map { maxValue > 0 ? $0 / maxValue : 0 }
+        } catch {
+            return []
         }
     }
 }

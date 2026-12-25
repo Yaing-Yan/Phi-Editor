@@ -67,10 +67,9 @@ jobs:
 
   ios:
     name: Build Phi-Editor-unsigned.ipa
-    # macOS runners queue for a long time on private repositories. The newest
-    # image is used because the older ones are also busy, and the iOS job no
-    # longer waits for the Linux jobs: it runs as soon as a runner is free.
-    runs-on: macos-26
+    # The iOS job no longer waits for the Linux jobs, so it starts as soon as
+    # a runner is free. macos-15 is the image that picked up fastest.
+    runs-on: macos-15
     env:
       # xcodebuild re-evaluates Package.swift, so the extra product and the
       # absolute static-library path must be visible to every step.

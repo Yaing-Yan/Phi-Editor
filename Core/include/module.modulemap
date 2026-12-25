@@ -1,0 +1,5 @@
+module CPhiCore [system] {
+    header "phi_core.h"
+    link "phi_core"
+    export *
+}

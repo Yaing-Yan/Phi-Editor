@@ -1,0 +1,214 @@
+import SwiftUI
+import EditorCore
+
+/// Full-screen play mode. It uses the same runtime snapshot as the editor, so
+/// what you see here is exactly what the preview and the export describe.
+struct PlayView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var score = ScoreState()
+    @State private var judged: Set<NoteRef> = []
+    @State private var autoPlay = false
+    @State private var countdown = 3
+    @State private var counting = true
+    @State private var lastJudgement: Judgement?
+    @State private var lastJudgementDate = Date.distantPast
+    @State private var showPause = false
+    @State private var startTime: Double = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let renderer = model.renderer {
+                    ChartMetalView(renderer: renderer, snapshot: model.snapshot, aspect: model.aspect)
+                        .ignoresSafeArea()
+                }
+                MultiTouchView(onEvent: handleTouch, isEnabled: !showPause && !counting)
+                    .ignoresSafeArea()
+                hud(size: proxy.size)
+                if counting {
+                    countdownOverlay
+                }
+                if showPause {
+                    pauseOverlay
+                }
+            }
+            .statusBarHidden()
+        }
+        .onAppear {
+            startTime = max(0, model.time)
+            model.seek(startTime)
+            score.reset()
+            judged.removeAll()
+            beginCountdown()
+        }
+        .onDisappear {
+            model.pause()
+        }
+        .onChange(of: model.time) { _, now in
+            processFrame(now)
+        }
+    }
+
+    // MARK: - HUD
+
+    private func hud(size: CGSize) -> some View {
+        VStack {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(format: "%07d", Int(score.accuracy * 1_000_000)))
+                        .font(.system(size: 30, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Design.text)
+                    Text(String(format: "%.2f%%", score.accuracy * 100))
+                        .font(Design.mono)
+                        .foregroundStyle(Design.textDim)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(score.combo)").font(.system(size: 26, weight: .bold, design: .rounded))
+                        .foregroundStyle(Design.accent)
+                    Text("COMBO").font(Design.tiny).foregroundStyle(Design.textFaint)
+                }
+            }
+            Spacer()
+            HStack(spacing: 14) {
+                count("Perfect", score.perfect, Design.accent)
+                count("Good", score.good, Design.ok)
+                count("Bad", score.bad, Design.warn)
+                count("Miss", score.miss, Design.danger)
+            }
+            .padding(.bottom, 6)
+            if let lastJudgement, Date().timeIntervalSince(lastJudgementDate) < 0.5 {
+                Text(lastJudgement.label)
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(lastJudgement == .perfect ? Design.accent : Design.textDim)
+            }
+            HStack(spacing: 10) {
+                Button { showPause = true; model.pause() } label: {
+                    Label("暂停", systemImage: "pause.fill")
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                Toggle(isOn: $autoPlay) {
+                    Text("AutoPlay").font(Design.label).foregroundStyle(Design.text)
+                }
+                .toggleStyle(.switch)
+                .scaleEffect(0.8)
+                Button {
+                    model.pause()
+                    dismiss()
+                } label: {
+                    Label("返回编辑器", systemImage: "chevron.left")
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+            .padding(.bottom, 12)
+        }
+        .padding(20)
+    }
+
+    private func count(_ title: String, _ value: Int, _ color: Color) -> some View {
+        VStack(spacing: 1) {
+            Text("\(value)").font(Design.mono).foregroundStyle(color)
+            Text(title).font(.system(size: 9)).foregroundStyle(Design.textFaint)
+        }
+        .frame(minWidth: 52)
+    }
+
+    private var countdownOverlay: some View {
+        Text(countdown > 0 ? "\(countdown)" : "开始")
+            .font(.system(size: 72, weight: .heavy, design: .rounded))
+            .foregroundStyle(Design.text)
+            .padding(40)
+            .background(Circle().fill(Color.black.opacity(0.4)))
+    }
+
+    private var pauseOverlay: some View {
+        VStack(spacing: 16) {
+            Text("已暂停").font(Design.title).foregroundStyle(Design.text)
+            HStack(spacing: 10) {
+                Button("继续") {
+                    showPause = false
+                    model.play()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                Button("重试") {
+                    score.reset()
+                    judged.removeAll()
+                    model.seek(startTime)
+                    showPause = false
+                    beginCountdown()
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                Button("返回编辑器") {
+                    model.pause()
+                    dismiss()
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .padding(28)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Design.panel))
+    }
+
+    // MARK: - Loop
+
+    private func beginCountdown() {
+        counting = true
+        countdown = 3
+        Task { @MainActor in
+            for step in stride(from: 3, through: 1, by: -1) {
+                countdown = step
+                try? await Task.sleep(nanoseconds: 700_000_000)
+            }
+            countdown = 0
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            counting = false
+            model.seek(startTime)
+            model.play()
+        }
+    }
+
+    private func processFrame(_ now: Double) {
+        guard !counting, !showPause, let snapshot = model.snapshot else { return }
+        for note in snapshot.notes where !note.fake {
+            let ref = NoteRef(line: note.line, index: note.index)
+            if judged.contains(ref) { continue }
+            if autoPlay && now >= note.time {
+                apply(.perfect, to: ref)
+                continue
+            }
+            if JudgeEngine.isMissed(noteTime: note.time, now: now) {
+                apply(.miss, to: ref)
+            }
+        }
+    }
+
+    private func handleTouch(_ event: MultiTouchView.Event) {
+        guard event.phase == .began, !counting, !showPause, !autoPlay else { return }
+        guard let snapshot = model.snapshot else { return }
+        let chart = model.chartPoint(event.location, in: UIScreen.main.bounds.size)
+        let now = model.time
+        var best: (note: NoteSnapshot, judgement: Judgement)?
+        for note in snapshot.notes where !note.fake {
+            let ref = NoteRef(line: note.line, index: note.index)
+            if judged.contains(ref) { continue }
+            guard JudgeEngine.isWithinX(Double(chart.x), noteX: note.x, noteWidth: note.scaleX) else { continue }
+            guard let judgement = JudgeEngine.judgement(delta: now - note.time) else { continue }
+            if best == nil {
+                best = (note, judgement)
+            }
+        }
+        if let best {
+            apply(best.judgement, to: NoteRef(line: best.note.line, index: best.note.index))
+        }
+    }
+
+    private func apply(_ judgement: Judgement, to ref: NoteRef) {
+        judged.insert(ref)
+        score.apply(judgement)
+        lastJudgement = judgement
+        lastJudgementDate = Date()
+    }
+}

@@ -1,0 +1,40 @@
+# 进度
+
+更新时间：2026-12-26
+
+## 已完成（有验证）
+
+- [x] 资料审计：HTML 教程、prpr、ReChigros、Phi-TKC、18 个真实样本（`docs/_AUDIT_*.md`）
+- [x] Rust 核心：模型 / 解析 / 时间 / 缓动 / 运行时 / 快照 / 编辑 / 导出 / 检查 / PEC / 特效 / 资源包 / C ABI
+- [x] Rust 测试：65 单元 + 35 集成通过；18 样本回归通过
+- [x] iOS arm64 静态库 `libphi_core.a` 构建成功
+- [x] Swift 逻辑层：会话、模型、时间轴、判定、沉浸录入
+- [x] Swift 测试：31 项在 Linux 通过（含 C ABI 往返）
+- [x] Linux 上安装 Swift 6.4.4 工具链（`.toolchain/`，ncurses 符号链接）
+- [x] 应用源码：SwiftUI 工作区、Metal 渲染器、AVFoundation 音频、试玩、沉浸编辑、属性面板
+- [x] `xtool.yml`、`project.yml`（XcodeGen）、`Info.plist`、应用图标
+- [x] 脚本：build-core / build-ipa / package-ipa / verify-ipa / test-all
+- [x] GitHub Actions 工作流（Rust 测试、Swift 测试、macOS 构建 IPA、校验、上传）
+- [x] IPA 校验脚本用合成夹具验证（arm64 通过；x86_64、minOS 16、缺 Info.plist 被拒绝）
+- [x] 应用源码语法检查通过（`swiftc -frontend -parse`），未做类型检查
+- [x] 文档集（README、AGENTS、本文件、TASKS、ARCHITECTURE、DECISIONS、FORMAT_SPEC、FORMAT_CONFLICTS、FEATURE_MATRIX、KNOWN_LIMITATIONS、TEST_REPORT、SAMPLE_COMPATIBILITY、RUNTIME_BEHAVIOR、ASSET_MANIFEST）
+
+## 未验证
+
+- [ ] 应用编译（需要 iOS SDK）
+- [ ] 应用在 iPad 7 上运行
+- [ ] 试玩判定、音频同步、触摸延迟
+- [ ] 视觉帧对比（yOffset、Official 旋转符号）
+- [ ] 性能（60 FPS）
+- [ ] 工作流实际运行
+
+## 下一步
+
+1. 在 GitHub Actions 上首次运行工作流，修复 XcodeGen / xcodebuild 问题。
+2. 在真机上运行，收集崩溃与性能数据。
+3. 按 `KNOWN_LIMITATIONS.md` 补缺口（shader 渲染、OGG、自动保存、时间轴交互）。
+
+## 环境限制
+
+- 本机 Linux，无 Xcode / iOS SDK。
+- Apple ID 无开发者下载资格；`xtool auth` 因 `gsa.apple.com` 不可达而超时。

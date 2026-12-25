@@ -1,0 +1,4 @@
+version: 1
+bundleID: com.phieditor.app
+infoPath: App/Info.plist
+iconPath: App/Resources/AppIcon.png

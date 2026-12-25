@@ -1,0 +1,490 @@
+import SwiftUI
+import Combine
+import Metal
+import UIKit
+import EditorCore
+
+/// What the editor has selected.
+struct NoteRef: Equatable, Hashable {
+    var line: Int
+    var index: Int
+}
+
+struct SelectionRef: Equatable {
+    var line: Int? = nil
+    var note: NoteRef? = nil
+    var block: Int? = nil
+    var effect: Int? = nil
+
+    var isEmpty: Bool { line == nil && note == nil && block == nil && effect == nil }
+}
+
+/// The editor's transient state. Never part of the chart data.
+struct EditorSettings: Equatable {
+    var snapDivision: Double? = 0.25
+    var showGrid = true
+    var showHelpers = true
+    var showHud = true
+    var loopEnabled = false
+    var loopStart: Double = 0
+    var loopEnd: Double = 0
+    var playSpeed: Double = 1
+    var showLines = true
+    var hiddenLines: Set<Int> = []
+    var inspectorTab: InspectorTab = .note
+    var lowPower = false
+}
+
+enum InspectorTab: String, CaseIterable, Identifiable {
+    case note = "音符"
+    case line = "判定线"
+    case event = "事件"
+    case storyboard = "故事板"
+    case controls = "Controls"
+    case block = "噪域"
+    case bpm = "BPM"
+    case effect = "特效"
+    case video = "视频"
+    case resource = "资源"
+    case info = "谱面信息"
+    case tools = "工具"
+    case check = "检查"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .note: return "hand.tap"
+        case .line: return "line.diagonal"
+        case .event: return "waveform.path.ecg"
+        case .storyboard: return "text.bubble"
+        case .controls: return "slider.horizontal.3"
+        case .block: return "square.dashed"
+        case .bpm: return "metronome"
+        case .effect: return "sparkles"
+        case .video: return "film"
+        case .resource: return "photo.on.rectangle"
+        case .info: return "info.circle"
+        case .tools: return "wrench.and.screwdriver"
+        case .check: return "checkmark.shield"
+        }
+    }
+}
+
+/// Main application model.
+@MainActor
+final class AppModel: ObservableObject {
+    let session = ChartSession()
+    let audio = AudioEngine()
+    let renderer: ChartRenderer?
+
+    @Published var summary: ChartSummary?
+    @Published var snapshot: Snapshot?
+    @Published var time: Double = 0
+    @Published var playing = false
+    @Published var selection = SelectionRef()
+    @Published var settings = EditorSettings()
+    @Published var findings: [Finding] = []
+    @Published var toast: String?
+    @Published var currentURL: URL?
+    @Published var canUndo = false
+    @Published var canRedo = false
+    @Published var aspect: Double = 16.0 / 9.0
+    @Published var backgroundImage: UIImage?
+    @Published var timeline: TimelineData?
+    @Published var projectTitle: String = "未命名工程"
+
+    /// Timeline data mirrored from the core's `timeline` command.
+    struct TimelineData: Codable, Equatable {
+        struct Note: Codable, Equatable, Identifiable {
+            var line: Int
+            var index: Int
+            var kind: Int
+            var time: Double
+            var endTime: Double
+            var beat: Double
+            var endBeat: Double
+            var x: Double
+            var above: Bool
+            var fake: Bool
+            var id: String { "\(line)-\(index)" }
+        }
+        struct Event: Codable, Equatable, Identifiable {
+            var line: Int
+            var layer: Int
+            var kind: String
+            var index: Int
+            var startBeat: Double
+            var endBeat: Double
+            var start: Double
+            var end: Double
+            var easingType: Int
+            var id: String { "\(line)-\(layer)-\(kind)-\(index)" }
+        }
+        struct Block: Codable, Equatable, Identifiable {
+            var index: Int
+            var appear: Double
+            var disappear: Double
+            var subtract: Bool
+            var id: Int { index }
+        }
+        var notes: [Note]
+        var events: [Event]
+        var blocks: [Block]
+    }
+
+    private var displayLink: CADisplayLink?
+    private var lastTick: CFTimeInterval = 0
+    private var snapshotTime: Double = -1
+
+    init() {
+        renderer = MTLCreateSystemDefaultDevice().flatMap { ChartRenderer(device: $0) }
+    }
+
+    // MARK: - Lifecycle
+
+    func startClock() {
+        displayLink?.invalidate()
+        let link = CADisplayLink(target: DisplayLinkProxy { [weak self] in self?.tick() }, selector: #selector(DisplayLinkProxy.fire))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    func stopClock() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func tick() {
+        guard playing else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        let dt = now - lastTick
+        lastTick = now
+        _ = dt
+        if audio.isLoaded {
+            time = audio.currentTime()
+            if audio.isFinished() {
+                if settings.loopEnabled && settings.loopEnd > settings.loopStart {
+                    seek(settings.loopStart)
+                } else {
+                    pause()
+                }
+            }
+        } else {
+            // No audio loaded: advance on the host clock (not on frame count).
+            time += dt * settings.playSpeed
+            if settings.loopEnabled && settings.loopEnd > settings.loopStart && time >= settings.loopEnd {
+                seek(settings.loopStart)
+            }
+        }
+        refreshSnapshotIfNeeded()
+    }
+
+    // MARK: - Document
+
+    func open(url: URL) {
+        do {
+            let summary = try session.open(path: url.path)
+            apply(summary)
+            currentURL = url
+            projectTitle = url.deletingPathExtension().lastPathComponent
+            loadBackground()
+            loadAudio()
+            refreshTimeline()
+            refreshSnapshot(force: true)
+            canUndo = false
+            canRedo = false
+            toast = "已打开 \(summary.formatLabel) 谱面"
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func newChart(format: String = "rpe") {
+        do {
+            let summary = try session.newChart(format: format)
+            apply(summary)
+            currentURL = nil
+            projectTitle = "未命名工程"
+            time = 0
+            refreshTimeline()
+            refreshSnapshot(force: true)
+            toast = "已新建 \(summary.formatLabel) 工程"
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func save() {
+        do {
+            if let url = currentURL {
+                _ = try session.save(path: url.path)
+                toast = "已保存"
+            }
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func saveAs(url: URL) {
+        do {
+            _ = try session.save(path: url.path)
+            currentURL = url
+            projectTitle = url.deletingPathExtension().lastPathComponent
+            toast = "已导出 \(url.lastPathComponent)"
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func close() {
+        pause()
+        session.close()
+        summary = nil
+        snapshot = nil
+        currentURL = nil
+        audio.unload()
+    }
+
+    private func apply(_ summary: ChartSummary) {
+        self.summary = summary
+        aspect = summary.aspectRatio > 0 ? summary.aspectRatio : 16.0 / 9.0
+        renderer?.backgroundDim = summary.backgroundDim
+    }
+
+    private func loadBackground() {
+        guard let name = summary?.illustration, !name.isEmpty else {
+            backgroundImage = nil
+            renderer?.setBackground(nil)
+            return
+        }
+        if let data = try? session.readEntry(name: name), let image = UIImage(data: data) {
+            backgroundImage = image
+            renderer?.setBackground(image)
+        } else {
+            backgroundImage = nil
+            renderer?.setBackground(nil)
+        }
+    }
+
+    private func loadAudio() {
+        guard let name = summary?.music, !name.isEmpty else { return }
+        if let data = try? session.readEntry(name: name) {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try? data.write(to: tmp)
+            do {
+                try audio.load(url: tmp)
+            } catch {
+                toast = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Evaluation
+
+    func refreshSnapshot(force: Bool = false) {
+        if !force && abs(snapshotTime - time) < 1e-6 { return }
+        do {
+            let from = time - 3.0
+            let to = time + 8.0
+            // The core window keeps only notes near the playhead.
+            let response = try PhiCore.call("evaluate", [
+                "time": time, "aspect": aspect, "from": from, "to": to,
+            ])
+            if let raw = response["snapshot"] {
+                let snap = try PhiCore.decode(Snapshot.self, from: raw)
+                snapshot = snap
+                renderer?.snapshot = snap
+                snapshotTime = time
+            }
+        } catch {
+            // A transient decode failure must not break playback; keep the last frame.
+        }
+    }
+
+    private func refreshSnapshotIfNeeded() {
+        if abs(snapshotTime - time) > 1.0 / 120.0 {
+            refreshSnapshot()
+        }
+    }
+
+    func refreshTimeline() {
+        do {
+            let response = try PhiCore.call("timeline")
+            var args: [String: Any] = [:]
+            args["notes"] = response["notes"] ?? []
+            args["events"] = response["events"] ?? []
+            args["blocks"] = response["blocks"] ?? []
+            let data = try JSONSerialization.data(withJSONObject: args)
+            timeline = try JSONDecoder().decode(TimelineData.self, from: data)
+        } catch {
+            timeline = nil
+        }
+    }
+
+    func refreshCheck() {
+        do {
+            findings = try session.check()
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    // MARK: - Transport
+
+    func play() {
+        playing = true
+        lastTick = CFAbsoluteTimeGetCurrent()
+        audio.rate = Float(settings.playSpeed)
+        audio.play(from: time)
+    }
+
+    func pause() {
+        playing = false
+        audio.pause()
+    }
+
+    func togglePlay() {
+        playing ? pause() : play()
+    }
+
+    func seek(_ t: Double) {
+        time = max(0, t)
+        audio.seek(time)
+        refreshSnapshot(force: true)
+    }
+
+    func stepFrame(_ direction: Int) {
+        seek(time + Double(direction) / 60.0)
+    }
+
+    // MARK: - Editing
+
+    /// Apply an edit op and refresh the views.
+    func edit(_ op: [String: Any]) {
+        do {
+            let summary = try session.edit(op)
+            apply(summary)
+            refreshTimeline()
+            refreshSnapshot(force: true)
+            canUndo = true
+            canRedo = false
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func undo() {
+        do {
+            if try session.undo() {
+                if let summary = session.summary { apply(summary) }
+                refreshTimeline()
+                refreshSnapshot(force: true)
+                canRedo = true
+            }
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func redo() {
+        do {
+            if try session.redo() {
+                if let summary = session.summary { apply(summary) }
+                refreshTimeline()
+                refreshSnapshot(force: true)
+                canUndo = true
+            }
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
+    func deleteSelection() {
+        guard !selection.isEmpty else { return }
+        if let note = sel.note {
+            edit(["cmd": "delete_note", "line": note.line, "index": note.index])
+            selection.note = nil
+        } else if let line = sel.line {
+            edit(["cmd": "delete_line", "index": line])
+            selection = SelectionRef()
+        } else if let block = sel.block {
+            edit(["cmd": "delete_block", "index": block])
+            selection = SelectionRef()
+        }
+    }
+
+    // MARK: - Hit testing
+
+    /// Convert a point in the preview view (top-left origin) to chart space.
+    func chartPoint(_ point: CGPoint, in size: CGSize) -> CGPoint {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let x = Double(point.x / size.width) * 2 - 1
+        let y = (1 - Double(point.y / size.height) * 2) / aspect
+        return CGPoint(x: x, y: y)
+    }
+
+    /// Chart space back to a point in a view of `size`.
+    func viewPoint(_ chart: CGPoint, in size: CGSize) -> CGPoint {
+        let px = (Double(chart.x) + 1) / 2 * Double(size.width)
+        let py = (1 - (Double(chart.y) * aspect + 1) / 2) * Double(size.height)
+        return CGPoint(x: px, y: py)
+    }
+
+    /// Find the note or line under a preview point.
+    func hitTest(_ point: CGPoint, in size: CGSize) -> SelectionRef {
+        let chart = chartPoint(point, in: size)
+        var result = SelectionRef()
+        if let snap = snapshot {
+            var best: (note: NoteRef, distance: Double)?
+            for note in snap.notes where note.visible && note.alpha > 0.05 {
+                let dx = Double(chart.x) - note.x
+                let dy = Double(chart.y) - note.y
+                let distance = dx * dx + dy * dy
+                if distance < 0.02 * 0.02 * 4 {
+                    if best == nil || distance < best!.distance {
+                        best = (NoteRef(line: note.line, index: note.index), distance)
+                    }
+                }
+            }
+            if let best {
+                result.note = best.note
+                result.line = best.note.line
+                return result
+            }
+            // Lines: distance to the rotated segment through the origin.
+            for line in snap.lines where line.visible {
+                let angle = line.rotation * .pi / 180
+                let dx = Double(chart.x) - line.x
+                let dy = Double(chart.y) - line.y
+                let perp = abs(dx * sin(angle) - dy * cos(angle))
+                let along = abs(dx * cos(angle) + dy * sin(angle))
+                if perp < 0.05 && along < 1.2 {
+                    result.line = line.index
+                    break
+                }
+            }
+        }
+        return result
+    }
+
+    // MARK: - Immersive
+
+    func openImmersive() {
+        pause()
+        settings.showHud = false
+        settings.showHelpers = false
+    }
+
+    func closeImmersive() {
+        settings.showHud = true
+        settings.showHelpers = true
+    }
+}
+
+/// Small proxy so `CADisplayLink` can target a closure.
+final class DisplayLinkProxy: NSObject {
+    private let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func fire() { handler() }
+}

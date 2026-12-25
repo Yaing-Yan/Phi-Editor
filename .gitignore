@@ -1,0 +1,21 @@
+# Rust
+/target/
+Core/lib/
+
+# Swift / xtool / Xcode
+.build/
+build/
+xtool/
+*.xcodeproj/
+DerivedData/
+.swiftpm/
+
+# Local toolchain (downloaded, not part of the repository)
+.toolchain/
+
+# macOS
+.DS_Store
+
+# Logs and outputs
+*.log
+Phi-Editor-unsigned.ipa

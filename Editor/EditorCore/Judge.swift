@@ -1,0 +1,145 @@
+import Foundation
+
+/// A judgement result.
+public enum Judgement: String, Codable, Sendable, CaseIterable {
+    case perfect
+    case good
+    case bad
+    case miss
+
+    /// Score weight used by the reference scoring formula.
+    public var weight: Double {
+        switch self {
+        case .perfect: return 1.0
+        case .good: return 0.65
+        case .bad: return 0.0
+        case .miss: return 0.0
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .perfect: return "Perfect"
+        case .good: return "Good"
+        case .bad: return "Bad"
+        case .miss: return "Miss"
+        }
+    }
+}
+
+/// Timing and spacing windows.
+///
+/// Values come from the reference runtime (`prpr/src/judge.rs`):
+/// perfect 80 ms, good 160 ms, bad 220 ms, plus a 50 ms anticipation window
+/// for touches slightly before the note.
+public struct JudgeConfig: Equatable, Sendable {
+    public var perfect: Double
+    public var good: Double
+    public var bad: Double
+    public var anticipation: Double
+    /// Horizontal tolerance in chart units for a 16:9 stage.
+    public var xTolerance: Double
+    /// Hold release tolerance.
+    public var upTolerance: Double
+
+    public init(
+        perfect: Double = 0.08,
+        good: Double = 0.16,
+        bad: Double = 0.22,
+        anticipation: Double = 0.05,
+        xTolerance: Double = 0.21 / (16.0 / 9.0) * 2.0,
+        upTolerance: Double = 0.05
+    ) {
+        self.perfect = perfect
+        self.good = good
+        self.bad = bad
+        self.anticipation = anticipation
+        self.xTolerance = xTolerance
+        self.upTolerance = upTolerance
+    }
+
+    public static let standard = JudgeConfig()
+
+    /// Horizontal tolerance scaled for a narrower note (`size` multiplier).
+    public func xTolerance(forNoteWidth width: Double) -> Double {
+        xTolerance * max(0.2, width)
+    }
+}
+
+public enum JudgeEngine {
+    /// Judgement for a signed time delta (`touch - note`), or `nil` when the
+    /// touch is outside every window (the note stays unhit for now).
+    public static func judgement(delta: Double, config: JudgeConfig = .standard) -> Judgement? {
+        let dt = abs(delta)
+        if dt <= config.perfect { return .perfect }
+        if dt <= config.good { return .good }
+        if dt <= config.bad + (delta < 0 ? config.anticipation : 0) { return .bad }
+        return nil
+    }
+
+    /// Whether a touch at `x` is close enough to a note at `noteX`.
+    public static func isWithinX(_ x: Double, noteX: Double, noteWidth: Double, config: JudgeConfig = .standard) -> Bool {
+        abs(x - noteX) <= config.xTolerance(forNoteWidth: noteWidth)
+    }
+
+    /// A note that was never hit and is past the window is a miss.
+    public static func isMissed(noteTime: Double, now: Double, config: JudgeConfig = .standard) -> Bool {
+        now - noteTime > config.bad
+    }
+}
+
+/// Running score, combo and judgement counts for play mode.
+public struct ScoreState: Equatable, Sendable {
+    public var perfect = 0
+    public var good = 0
+    public var bad = 0
+    public var miss = 0
+    public var combo = 0
+    public var maxCombo = 0
+    /// Weighted accuracy in `0...1`.
+    public var accuracy: Double = 0
+    private var weighted = 0.0
+    private var judged = 0
+
+    public init() {}
+
+    public var total: Int { perfect + good + bad + miss }
+
+    public mutating func apply(_ judgement: Judgement) {
+        switch judgement {
+        case .perfect: perfect += 1
+        case .good: good += 1
+        case .bad: bad += 1
+        case .miss: miss += 1
+        }
+        if judgement == .miss || judgement == .bad {
+            combo = 0
+        } else {
+            combo += 1
+            maxCombo = max(maxCombo, combo)
+        }
+        weighted += judgement.weight
+        judged += 1
+        accuracy = judged == 0 ? 0 : weighted / Double(judged)
+    }
+
+    public mutating func reset() {
+        self = ScoreState()
+    }
+}
+
+/// AutoPlay: pick the note a synthetic touch should hit at `now`.
+public enum AutoPlay {
+    /// Index of the closest unjudged note within the bad window.
+    public static func target(in notes: [NoteSnapshot], now: Double, config: JudgeConfig = .standard) -> Int? {
+        var best: (index: Int, distance: Double)?
+        for (i, note) in notes.enumerated() where note.visible {
+            let d = abs(note.time - now)
+            guard d <= config.bad else { continue }
+            if best == nil || d < best!.distance {
+                best = (i, d)
+            }
+        }
+        return best?.index
+    }
+}

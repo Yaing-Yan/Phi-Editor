@@ -1,0 +1,130 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pin the toolchain versions the build was verified with.
+  RUST_TOOLCHAIN: stable
+  XCODE_VERSION: "16.2"
+
+jobs:
+  core-tests:
+    name: Rust core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        run: |
+          set -o pipefail
+          cargo test --lib --tests 2>&1 | tee cargo-test.log
+      - name: Build host static library
+        run: |
+          cargo build --release --lib
+          mkdir -p Core/lib/linux
+          cp target/release/libphi_core.a Core/lib/linux/libphi_core.a
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: core-logs
+          path: cargo-test.log
+          if-no-files-found: warn
+
+  swift-logic-tests:
+    name: Swift logic tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.1"
+      - name: Build the core for the host
+        run: |
+          cargo build --release --lib
+          mkdir -p Core/lib/linux
+          cp target/release/libphi_core.a Core/lib/linux/libphi_core.a
+      - name: swift test
+        env:
+          PHI_CORE_LIB_DIR: ${{ github.workspace }}/Core/lib/linux
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee swift-test.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swift-logs
+          path: swift-test.log
+          if-no-files-found: warn
+
+  ios:
+    name: Build Phi-Editor-unsigned.ipa
+    runs-on: macos-15
+    needs: [core-tests, swift-logic-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app" || true
+          xcodebuild -version
+          xcrun -sdk iphoneos -show-sdk-path
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build the Rust core for iOS arm64
+        run: |
+          set -o pipefail
+          Scripts/build-core.sh ios 2>&1 | tee core-ios.log
+          ls -l Core/lib/ios/libphi_core.a
+      - name: Generate the Xcode project
+        env:
+          PHI_EXPORT_CORE_PRODUCT: "1"
+          PHI_CORE_LIB_DIR: ${{ github.workspace }}/Core/lib/ios
+        run: xcodegen generate
+      - name: Build the app (unsigned, arm64, Release)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project PhiEditor.xcodeproj \
+            -scheme PhiEditor \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee xcodebuild.log
+      - name: Package the IPA
+        run: |
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)"
+          test -n "$APP"
+          Scripts/package-ipa.sh "$APP" Phi-Editor-unsigned.ipa
+      - name: Verify the IPA
+        run: |
+          set -o pipefail
+          Scripts/verify-ipa.sh Phi-Editor-unsigned.ipa 2>&1 | tee verify-ipa.log
+      - name: Upload the IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phi-Editor-unsigned-ipa
+          path: Phi-Editor-unsigned.ipa
+          if-no-files-found: error
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: |
+            core-ios.log
+            xcodebuild.log
+            verify-ipa.log
+          if-no-files-found: warn

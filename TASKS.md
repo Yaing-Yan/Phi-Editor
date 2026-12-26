@@ -13,6 +13,8 @@
 ## 待办（按优先级）
 
 - [ ] 首次运行 CI 工作流并修复构建问题
+- [x] 修复自签名侧载下 `fileImporter` 点文件无反应（改用 UIDocumentPickerViewController asCopy）
+- [x] 修复沉浸录入音符不可见（触摸 uptime 时间戳被当成谱面时间）并加点击涟漪反馈
 - [ ] 真机安装（自行签名）与崩溃收集
 - [ ] 自定义 shader 渲染（10 个内置 shader 已移植为 Metal 后处理）
 - [x] GIF 渲染（isGif 判定线按 gifEvents 进度取帧；未在真机验证）

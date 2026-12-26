@@ -18,6 +18,14 @@ struct ImmersiveView: View {
     @State private var startTime: Double = 0
     @State private var showToolbar = true
     @State private var lastEditNote: RecordedNote?
+    /// Short-lived ripples so a touch always gives visible feedback.
+    @State private var ripples: [Ripple] = []
+
+    private struct Ripple: Identifiable {
+        let id = UUID()
+        var point: CGPoint
+        var createdAt: Date
+    }
 
     private var tempo: TempoMap {
         TempoMap(pairs: model.summary?.bpm ?? [[0, 120]])
@@ -46,6 +54,15 @@ struct ImmersiveView: View {
                         .font(.system(size: 64, weight: .heavy, design: .rounded))
                         .foregroundStyle(Design.text)
                 }
+                // Same coordinate space as the touch view (full screen).
+                ZStack {
+                    ForEach(ripples) { ripple in
+                        RippleView(createdAt: ripple.createdAt)
+                            .position(ripple.point)
+                    }
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
                 if configured {
                     toolbar
                 }
@@ -281,7 +298,14 @@ struct ImmersiveView: View {
         }
         let size = UIScreen.main.bounds.size
         let chart = model.chartPoint(event.location, in: size)
-        let time = event.timestamp
+        // `UITouch.timestamp` is system uptime, not chart time. Convert it with
+        // the current playhead minus the touch latency so the note lands where
+        // the finger actually was.
+        let time = TouchTime.chartTime(
+            playhead: model.time,
+            hostNow: CACurrentMediaTime(),
+            touchTimestamp: event.timestamp
+        )
         let actions: [RecordAction]
         switch event.phase {
         case .began:
@@ -294,7 +318,17 @@ struct ImmersiveView: View {
             recorder.cancel(id: event.id)
             actions = []
         }
+        spawnRipple(event.location)
         apply(actions)
+    }
+
+    private func spawnRipple(_ point: CGPoint) {
+        let ripple = Ripple(point: point, createdAt: Date())
+        ripples.append(ripple)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 420_000_000)
+            ripples.removeAll { $0.id == ripple.id }
+        }
     }
 
     private func apply(_ actions: [RecordAction]) {
@@ -321,5 +355,21 @@ struct ImmersiveView: View {
                 keptCount += 1
             }
         }
+    }
+}
+
+/// Expanding ring shown for a moment after every recorded touch.
+private struct RippleView: View {
+    let createdAt: Date
+    @State private var progress: CGFloat = 0
+
+    var body: some View {
+        Circle()
+            .strokeBorder(Design.accent.opacity(0.9 - 0.9 * progress), lineWidth: 3)
+            .frame(width: 30 + 60 * progress, height: 30 + 60 * progress)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.4)) { progress = 1 }
+            }
+            .allowsHitTesting(false)
     }
 }

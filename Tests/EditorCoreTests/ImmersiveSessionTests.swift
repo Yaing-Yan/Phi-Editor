@@ -266,3 +266,21 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(findings.allSatisfy { $0.severity != .error })
     }
 }
+
+final class TouchTimeTests: XCTestCase {
+    func testTouchTimestampIsMappedOntoChartTime() {
+        // The touch happened 50 ms before "now"; the playhead is at 10 s.
+        let chart = TouchTime.chartTime(playhead: 10.0, hostNow: 1000.0, touchTimestamp: 999.95)
+        XCTAssertEqual(chart, 9.95, accuracy: 1e-9)
+    }
+
+    func testFutureTimestampIsClampedToZero() {
+        let chart = TouchTime.chartTime(playhead: 0.1, hostNow: 1000.0, touchTimestamp: 999.5)
+        XCTAssertEqual(chart, 0.0, accuracy: 1e-9)
+    }
+
+    func testNoLatencyIsThePlayhead() {
+        let chart = TouchTime.chartTime(playhead: 12.5, hostNow: 500.0, touchTimestamp: 500.0)
+        XCTAssertEqual(chart, 12.5, accuracy: 1e-9)
+    }
+}

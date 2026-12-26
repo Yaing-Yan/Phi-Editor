@@ -160,20 +160,21 @@ struct ProjectBrowserView: View {
             }
         }
         .onAppear { store.refresh() }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .zip, .item], allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
+        // A UIKit document picker with `asCopy` is used instead of
+        // `.fileImporter`: the SwiftUI importer ignores taps in apps that were
+        // re-signed / side-loaded.
+        .sheet(isPresented: $importing) {
+            DocumentPicker(types: [.data, .zip], onPick: { urls in
+                importing = false
                 guard let url = urls.first else { return }
-                let accessing = url.startAccessingSecurityScopedResource()
-                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 if let copied = store.importPackage(from: url) {
                     model.open(url: copied)
                 } else {
                     model.toast = "导入失败：无法复制文件"
                 }
-            case .failure(let error):
-                model.toast = error.localizedDescription
-            }
+            }, onCancel: {
+                importing = false
+            })
         }
         .sheet(isPresented: $showNew) {
             NewChartSheet { format, name in

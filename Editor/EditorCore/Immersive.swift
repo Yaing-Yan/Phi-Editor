@@ -337,3 +337,16 @@ public struct ImmersiveRecorder {
         return last.x
     }
 }
+
+/// Converts a raw `UITouch.timestamp` (system uptime) into chart time.
+///
+/// Kept in the logic layer so the mapping is testable on Linux: the touch
+/// pipeline itself only exists on device.
+public enum TouchTime {
+    /// `hostNow` is `CACurrentMediaTime()`; `touchTimestamp` is the value
+    /// reported by UIKit. Both share the same uptime clock.
+    public static func chartTime(playhead: Double, hostNow: Double, touchTimestamp: Double) -> Double {
+        let latency = hostNow - touchTimestamp
+        return max(0, playhead - latency)
+    }
+}

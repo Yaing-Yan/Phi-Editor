@@ -25,6 +25,39 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
     private var vertices: [ChartVertex] = []
     private var textures: [String: MTLTexture] = [:]
     private var whiteTexture: MTLTexture?
+    /// Built-in note/respack art (Phi-TKC's default pack).
+    private var resPack: ResPackTextures?
+    /// Live hit effects: chart-space position, start time and tint.
+    private var hitEffects: [HitEffect] = []
+    /// Block-area material (noise zones), ported from Phi-TKC.
+    private var blockPipeline: MTLRenderPipelineState?
+    private var blockNoiseTexture: MTLTexture?
+    private var blockSparkTexture: MTLTexture?
+    private var blockZones: [BlockZone] = []
+    private var blockShaderAvailable = false
+
+    struct BlockZone {
+        var centerHalf = SIMD4<Float>(0, 0, 0, 0)
+        var params = SIMD4<Float>(0, 0, 0, 0)
+        var extra = SIMD4<Float>(0, 0, 0, 0)
+    }
+
+    struct BlockUniforms {
+        var resolution = SIMD2<Float>(0, 0)
+        var time: Float = 0
+        var aspect: Float = 1
+        var count: Int32 = 0
+        var pad0: Int32 = 0
+        var pad1: Int32 = 0
+        var pad2: Int32 = 0
+    }
+
+    struct HitEffect {
+        var x: Double
+        var y: Double
+        var start: Double
+        var color: SIMD4<Float>
+    }
 
     /// Latest evaluated chart state.
     var snapshot: Snapshot?
@@ -61,8 +94,10 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         super.init()
         buildPipeline()
         whiteTexture = makeSolidTexture(color: SIMD4<Float>(1, 1, 1, 1))
+        resPack = ResPackTextures(device: device)
         buildProceduralTextures()
         buildEffects()
+        buildBlockArea()
     }
 
     // MARK: - GIF
@@ -146,6 +181,22 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         ]
         texture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &pixel, bytesPerRow: 4)
         return texture
+    }
+
+    /// Half-height of a note texture at `NOTE_WIDTH_RATIO_BASE` width.
+    private func noteHalfSize(_ name: String, scaleX: Float) -> SIMD2<Float> {
+        let base = ResPackStyle.noteWidthBase * scaleX
+        let texture: MTLTexture?
+        switch name {
+        case "note.tap": texture = resPack?.click
+        case "note.drag": texture = resPack?.drag
+        case "note.flick": texture = resPack?.flick
+        default: texture = nil
+        }
+        guard let texture, texture.width > 0 else {
+            return SIMD2<Float>(base, 0.03 * scaleX)
+        }
+        return SIMD2<Float>(base, base * Float(texture.height) / Float(texture.width))
     }
 
     /// Procedural note textures so the editor has no external art dependency.
@@ -257,6 +308,27 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    /// Quad with a UV sub-rect (used by the hold atlas slices).
+    private func appendQuad(center: SIMD2<Float>, half: SIMD2<Float>, rotation: Float, color: SIMD4<Float>, uvMin: SIMD2<Float>, uvMax: SIMD2<Float>) {
+        let c = cos(rotation)
+        let s = sin(rotation)
+        let corners = [
+            SIMD2<Float>(-half.x, -half.y),
+            SIMD2<Float>(half.x, -half.y),
+            SIMD2<Float>(-half.x, half.y),
+            SIMD2<Float>(half.x, half.y),
+        ].map { p in
+            SIMD2<Float>(center.x + p.x * c - p.y * s, center.y + p.x * s + p.y * c)
+        }
+        let uvs: [SIMD2<Float>] = [
+            SIMD2<Float>(uvMin.x, uvMax.y), SIMD2<Float>(uvMax.x, uvMax.y),
+            SIMD2<Float>(uvMin.x, uvMin.y), SIMD2<Float>(uvMax.x, uvMin.y),
+        ]
+        for index in [0, 1, 2, 2, 1, 3] {
+            vertices.append(ChartVertex(position: corners[index], uv: uvs[index], color: color))
+        }
+    }
+
     private func appendRect(min: SIMD2<Float>, max: SIMD2<Float>, color: SIMD4<Float>, texture: String) {
         let center = (min + max) * 0.5
         let half = (max - min) * 0.5
@@ -276,16 +348,32 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
             batches.append(("bg", start, vertices.count - start))
         }
 
-        // Block areas.
+        // Block areas: the noise-zone material runs as its own full-screen pass
+        // (it needs the rendered scene for refraction). Flat quads remain only
+        // as a fallback when the shader could not be built.
+        blockZones.removeAll(keepingCapacity: true)
         for block in snapshot.blocks where block.visible && block.alpha > 0.001 {
-            let center = clipPoint(block.x, block.y)
-            let half = SIMD2<Float>(Float(block.halfX), Float(block.halfY * Double(aspect)))
-            let tint: SIMD4<Float> = block.subtract
-                ? SIMD4<Float>(0.15, 0.45, 0.95, Float(block.alpha) * 0.55)
-                : SIMD4<Float>(0.95, 0.25, 0.30, Float(block.alpha) * 0.45)
-            let start = vertices.count
-            appendQuad(center: center, half: half, rotation: Float(block.rotation * .pi / 180), color: tint, texture: "block")
-            batches.append(("block", start, vertices.count - start))
+            if blockShaderAvailable {
+                blockZones.append(BlockZone(
+                    centerHalf: SIMD4<Float>(Float(block.x), Float(block.y), Float(block.halfX), Float(block.halfY)),
+                    params: SIMD4<Float>(
+                        Float(block.rotation * .pi / 180),
+                        block.active ? 1 : 0,
+                        block.ready ? 1 : 0,
+                        Float(block.alpha)
+                    ),
+                    extra: SIMD4<Float>(block.subtract ? 1 : 0, 0, 0, 0)
+                ))
+            } else {
+                let center = clipPoint(block.x, block.y)
+                let half = SIMD2<Float>(Float(block.halfX), Float(block.halfY * Double(aspect)))
+                let tint: SIMD4<Float> = block.subtract
+                    ? SIMD4<Float>(0.15, 0.45, 0.95, Float(block.alpha) * 0.55)
+                    : SIMD4<Float>(0.95, 0.25, 0.30, Float(block.alpha) * 0.45)
+                let start = vertices.count
+                appendQuad(center: center, half: half, rotation: Float(block.rotation * .pi / 180), color: tint, texture: "block")
+                batches.append(("block", start, vertices.count - start))
+            }
         }
 
         // Judge lines.
@@ -311,28 +399,15 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // Notes: holds first so heads sit on top.
+        // Notes: holds first so their caps sit on top.
         let sorted = snapshot.notes.filter { $0.visible && $0.alpha > 0.001 }
         for note in sorted where note.isHold {
-            let bottom = clipPoint(note.x, note.y)
-            let top = clipPoint(note.holdEndX, note.holdEndY)
-            let minY = min(bottom.y, top.y)
-            let maxY = max(bottom.y, top.y)
-            let width = Float(note.scaleX) * 0.055
-            let tint = SIMD4<Float>(
-                Float(note.tint.first ?? 1),
-                Float(note.tint.count > 1 ? note.tint[1] : 1),
-                Float(note.tint.count > 2 ? note.tint[2] : 1),
-                Float(note.alpha) * 0.85
-            )
-            let start = vertices.count
-            appendRect(min: SIMD2<Float>(bottom.x - width, minY), max: SIMD2<Float>(bottom.x + width, maxY), color: tint, texture: "note.hold")
-            batches.append(("note.hold", start, vertices.count - start))
+            appendHold(note, batches: &batches)
         }
 
         for note in sorted {
             let center = clipPoint(note.x, note.y)
-            let half = SIMD2<Float>(Float(note.scaleX) * 0.05, 0.03 * Float(note.scaleY))
+            let half = noteHalfSize("note." + note.kind, scaleX: Float(note.scaleX))
             let tint = SIMD4<Float>(
                 Float(note.tint.first ?? 1),
                 Float(note.tint.count > 1 ? note.tint[1] : 1),
@@ -347,6 +422,37 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
             let start = vertices.count
             appendQuad(center: center, half: half, rotation: Float(note.rotation * .pi / 180), color: color, texture: textureName)
             batches.append((textureName, start, vertices.count - start))
+        }
+
+        // Hit effects (hit_fx atlas, 8x7 frames like Phi-TKC's default pack).
+        if !hitEffects.isEmpty, let fx = resPack?.hitFx {
+            let info = resPack?.info ?? ResPackInfo()
+            let columns = max(1, info.hitFx.0)
+            let rows = max(1, info.hitFx.1)
+            let frames = columns * rows
+            let duration = Double(info.hitFxDuration)
+            let now = snapshot?.time ?? 0
+            hitEffects.removeAll { now - $0.start > duration }
+            let frameW = 1 / Float(columns)
+            let frameH = 1 / Float(rows)
+            for effect in hitEffects {
+                let age = now - effect.start
+                guard age >= 0, age <= duration else { continue }
+                let progress = Float(age / max(duration, 1e-6))
+                let frame = min(frames - 1, Int(progress * Float(frames)))
+                let column = frame % columns
+                let row = frame / columns
+                let uvMin = SIMD2<Float>(Float(column) * frameW, Float(row) * frameH)
+                let uvMax = SIMD2<Float>(uvMin.x + frameW, uvMin.y + frameH)
+                // Notes are ~0.13 chart units wide; the effect is slightly wider.
+                let half = Float(info.hitFxScale) * ResPackStyle.noteWidthBase * 2.2
+                let center = clipPoint(effect.x, effect.y)
+                var color = effect.color
+                color.w *= 1 - progress * progress
+                let start = vertices.count
+                appendQuad(center: center, half: SIMD2<Float>(half, half), rotation: 0, color: color, uvMin: uvMin, uvMax: uvMax)
+                batches.append(("note.hitfx", start, vertices.count - start))
+            }
         }
 
         // Block-drawing ghost rect.
@@ -364,8 +470,75 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         return batches
     }
 
+    /// Draw one hold: body plus head/tail caps sliced from the atlas.
+    private func appendHold(_ note: NoteSnapshot, batches: inout [(String, Int, Int)]) {
+        guard let texture = resPack?.hold else { return }
+        let info = resPack?.info ?? ResPackInfo()
+        let half = Float(ResPackStyle.noteWidthBase * note.scaleX)
+        let headPixels = Float(info.holdAtlas.1)
+        let tailPixels = Float(info.holdAtlas.0)
+        // Reference cap height = slicePixels * noteWidth / textureWidth.
+        let capH = 2 * half * headPixels / Float(max(1, texture.width))
+        let bodyTop = tailPixels / Float(max(1, texture.height))
+        let bodyBottom = 1 - headPixels / Float(max(1, texture.height))
+        let tint = SIMD4<Float>(
+            Float(note.tint.first ?? 1),
+            Float(note.tint.count > 1 ? note.tint[1] : 1),
+            Float(note.tint.count > 2 ? note.tint[2] : 1),
+            Float(note.alpha)
+        )
+        let bottom = clipPoint(note.x, note.y)
+        let top = clipPoint(note.holdEndX, note.holdEndY)
+        let delta = top - bottom
+        let length = max(simd_length(delta), 1e-4)
+        let direction = delta / length
+        // Local +y of the quad must point along the hold direction.
+        let angle = atan2(-direction.x, direction.y)
+        let start = vertices.count
+
+        // Body between the two endpoints.
+        appendQuad(
+            center: (bottom + top) * 0.5,
+            half: SIMD2<Float>(half, length * 0.5),
+            rotation: angle, color: tint,
+            uvMin: SIMD2<Float>(0, bodyTop),
+            uvMax: SIMD2<Float>(1, bodyBottom)
+        )
+        // Head cap extends outward below the head; tail cap above the tail.
+        appendQuad(
+            center: bottom - direction * (capH * 0.5),
+            half: SIMD2<Float>(half, capH * 0.5),
+            rotation: angle, color: tint,
+            uvMin: SIMD2<Float>(0, 1 - headPixels / Float(max(1, texture.height))),
+            uvMax: SIMD2<Float>(1, 1)
+        )
+        appendQuad(
+            center: top + direction * (capH * 0.5),
+            half: SIMD2<Float>(half, capH * 0.5),
+            rotation: angle, color: tint,
+            uvMin: SIMD2<Float>(0, 0),
+            uvMax: SIMD2<Float>(1, tailPixels / Float(max(1, texture.height)))
+        )
+        batches.append(("note.hold", start, vertices.count - start))
+    }
+
+    /// Spawn one hit effect at a chart-space position.
+    func addHitEffect(x: Double, y: Double, perfect: Bool) {
+        let info = resPack?.info ?? ResPackInfo()
+        let color = ResPackInfo.color(perfect ? info.perfectColor : info.goodColor)
+        hitEffects.append(HitEffect(x: x, y: y, start: snapshot?.time ?? 0, color: color))
+    }
+
     private func texture(named name: String) -> MTLTexture? {
         if name == "bg" { return backgroundTexture }
+        switch name {
+        case "note.tap": if let t = resPack?.click { return t }
+        case "note.drag": if let t = resPack?.drag { return t }
+        case "note.flick": if let t = resPack?.flick { return t }
+        case "note.hold": if let t = resPack?.hold { return t }
+        case "note.hitfx": if let t = resPack?.hitFx { return t }
+        default: break
+        }
         return textures[name] ?? whiteTexture
     }
 
@@ -381,49 +554,74 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
               let commandBuffer = queue.makeCommandBuffer()
         else { return }
 
-        let activeEffects = (snapshot?.effects ?? []).filter { $0.active }
-        let useEffects = !activeEffects.isEmpty && fxPassThrough != nil
+        let resolution = SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height))
+        ensureOffscreen(SIMD2<Int>(Int(resolution.x), Int(resolution.y)))
+        guard let a = offscreenA, let b = offscreenB else {
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            return
+        }
 
-        if useEffects, let a = offscreenA, let b = offscreenB {
-            // 1. Scene into offscreen A.
-            let scene = MTLRenderPassDescriptor()
-            scene.colorAttachments[0].texture = a
-            scene.colorAttachments[0].loadAction = .clear
-            scene.colorAttachments[0].storeAction = .store
-            scene.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scene) {
-                encodeScene(into: enc)
-                enc.endEncoding()
+        // 1. Scene into offscreen A (geometry is built once per frame).
+        let scenePass = MTLRenderPassDescriptor()
+        scenePass.colorAttachments[0].texture = a
+        scenePass.colorAttachments[0].loadAction = .clear
+        scenePass.colorAttachments[0].storeAction = .store
+        scenePass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        let batches = buildVertices()
+        if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) {
+            encodeScene(into: enc, batches: batches)
+            enc.endEncoding()
+        }
+
+        var input = a
+        var output = b
+
+        // 2. Block-area material over the scene (samples the scene texture).
+        if !blockZones.isEmpty, blockPipeline != nil {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = output
+            // Copy the scene first, then blend the material over it. The blit
+            // must finish before the render encoder starts.
+            if let blit = commandBuffer.makeBlitCommandEncoder() {
+                blit.copy(from: input, to: output)
+                blit.endEncoding()
             }
-            // 2. One full-screen pass per active effect (ping-pong).
-            var input = a
-            var output = b
-            let resolution = SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height))
-            for effect in activeEffects {
-                guard let pipeline = fxPipelines[effect.name] else { continue }
-                let desc = MTLRenderPassDescriptor()
-                desc.colorAttachments[0].texture = output
-                desc.colorAttachments[0].loadAction = .clear
-                desc.colorAttachments[0].storeAction = .store
-                desc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-                guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: desc) else { continue }
-                enc.setRenderPipelineState(pipeline)
-                enc.setFragmentTexture(input, index: 0)
-                var uniforms = self.uniforms(for: effect, resolution: resolution)
-                enc.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            pass.colorAttachments[0].loadAction = .load
+            pass.colorAttachments[0].storeAction = .store
+            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
+                encodeBlocks(into: enc, scene: input, resolution: resolution)
                 enc.endEncoding()
                 swap(&input, &output)
             }
-            // 3. Present the final texture.
-            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor), let passthrough = fxPassThrough {
+        }
+
+        // 3. Post-processing effects (ping-pong).
+        let activeEffects = (snapshot?.effects ?? []).filter { $0.active }
+        for effect in activeEffects {
+            guard let pipeline = fxPipelines[effect.name] else { continue }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = output
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { continue }
+            enc.setRenderPipelineState(pipeline)
+            enc.setFragmentTexture(input, index: 0)
+            var uniforms = self.uniforms(for: effect, resolution: resolution)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
+            swap(&input, &output)
+        }
+
+        // 4. Present.
+        if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) {
+            if let passthrough = fxPassThrough {
                 enc.setRenderPipelineState(passthrough)
                 enc.setFragmentTexture(input, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                enc.endEncoding()
             }
-        } else if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) {
-            encodeScene(into: enc)
             enc.endEncoding()
         }
 
@@ -432,9 +630,8 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
     }
 
     /// Draw the chart geometry with the given encoder.
-    private func encodeScene(into encoder: MTLRenderCommandEncoder) {
+    private func encodeScene(into encoder: MTLRenderCommandEncoder, batches: [(String, Int, Int)]) {
         guard let pipeline else { return }
-        let batches = buildVertices()
         guard !vertices.isEmpty else { return }
         let length = vertices.count * MemoryLayout<ChartVertex>.stride
         if vertexBuffer == nil || (vertexBuffer?.length ?? 0) < length {
@@ -452,6 +649,74 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
             encoder.setFragmentTexture(texture(named: name), index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: start, vertexCount: count)
         }
+    }
+
+    // MARK: - Block area (noise zone) material
+
+    private func buildBlockArea() {
+        func load(_ name: String) -> MTLTexture? {
+            guard let url = ResPackInfo.url(name, "png", in: .main),
+                  let image = UIImage(contentsOfFile: url.path)
+            else { return nil }
+            return ResPackTextures.makeTexture(device: device, image: image)
+        }
+        blockNoiseTexture = load("BlockNoise1")
+        blockSparkTexture = load("PointNoise")
+        // Xcode compiles .metal files into default.metallib; the source is
+        // only present when a package copies it as data.
+        var library: MTLLibrary?
+        if let compiled = try? device.makeDefaultLibrary(bundle: Bundle.main) {
+            library = compiled
+        } else if let url = Bundle.main.url(forResource: "BlockArea", withExtension: "metal"),
+                  let source = try? String(contentsOf: url, encoding: .utf8) {
+            library = try? device.makeLibrary(source: source, options: nil)
+        }
+        guard let lib = library,
+              let vertex = lib.makeFunction(name: "block_vertex"),
+              let fragment = lib.makeFunction(name: "block_fragment"),
+              blockNoiseTexture != nil, blockSparkTexture != nil
+        else { return }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vertex
+        desc.fragmentFunction = fragment
+        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        desc.colorAttachments[0].isBlendingEnabled = true
+        desc.colorAttachments[0].rgbBlendOperation = .add
+        desc.colorAttachments[0].alphaBlendOperation = .add
+        // The reference blends with One / OneMinusSourceAlpha (premultiplied).
+        desc.colorAttachments[0].sourceRGBBlendFactor = .one
+        desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        desc.colorAttachments[0].sourceAlphaBlendFactor = .one
+        desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        blockPipeline = try? device.makeRenderPipelineState(descriptor: desc)
+        blockShaderAvailable = blockPipeline != nil
+    }
+
+    /// Encode the block-area pass: samples the scene and draws the red material.
+    private func encodeBlocks(into encoder: MTLRenderCommandEncoder, scene: MTLTexture, resolution: SIMD2<Float>) {
+        guard let pipeline = blockPipeline,
+              let noise = blockNoiseTexture,
+              let spark = blockSparkTexture,
+              !blockZones.isEmpty
+        else { return }
+        var uniforms = BlockUniforms()
+        uniforms.resolution = resolution
+        uniforms.time = Float(snapshot?.time ?? 0)
+        uniforms.aspect = aspect
+        uniforms.count = Int32(min(blockZones.count, 32))
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<BlockUniforms>.stride, index: 0)
+        blockZones.withUnsafeBytes { raw in
+            if let base = raw.baseAddress, blockZones.count >= 32 {
+                encoder.setFragmentBytes(base, length: MemoryLayout<BlockZone>.stride * 32, index: 1)
+            } else if let base = raw.baseAddress {
+                encoder.setFragmentBytes(base, length: MemoryLayout<BlockZone>.stride * blockZones.count, index: 1)
+            }
+        }
+        encoder.setFragmentTexture(scene, index: 0)
+        encoder.setFragmentTexture(noise, index: 1)
+        encoder.setFragmentTexture(spark, index: 2)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
     // MARK: - Post-processing effects

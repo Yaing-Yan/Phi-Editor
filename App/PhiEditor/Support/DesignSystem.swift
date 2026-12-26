@@ -34,6 +34,11 @@ enum Design {
     static let tiltDegrees: Double = 10
 
     // Type
+    /// Phi-TKC's HUD typeface (Saira SemiBold, bundled under `Fonts/`).
+    static func playFont(_ size: CGFloat) -> Font {
+        .custom("SairaRoman-SemiBold", size: size)
+    }
+
     static let title = Font.system(size: 22, weight: .bold, design: .rounded)
     static let headline = Font.system(size: 16, weight: .semibold)
     static let body = Font.system(size: 14, weight: .regular)

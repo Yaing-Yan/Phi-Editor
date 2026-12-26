@@ -73,17 +73,17 @@ struct PlayView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(format: "%07d", Int(score.accuracy * 1_000_000)))
-                        .font(.system(size: 30, weight: .heavy, design: .rounded))
+                        .font(Design.playFont(30))
                         .foregroundStyle(Design.text)
                     Text(String(format: "%.2f%%", score.accuracy * 100))
-                        .font(Design.mono)
+                        .font(Design.playFont(14))
                         .foregroundStyle(Design.textDim)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(score.combo)").font(.system(size: 26, weight: .bold, design: .rounded))
+                    Text("\(score.combo)").font(Design.playFont(26))
                         .foregroundStyle(Design.accent)
-                    Text("COMBO").font(Design.tiny).foregroundStyle(Design.textFaint)
+                    Text("COMBO").font(Design.playFont(12)).foregroundStyle(Design.textFaint)
                 }
             }
             Spacer()
@@ -96,7 +96,7 @@ struct PlayView: View {
             .padding(.bottom, 6)
             if let lastJudgement, Date().timeIntervalSince(lastJudgementDate) < 0.5 {
                 Text(lastJudgement.label)
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .font(Design.playFont(18))
                     .foregroundStyle(lastJudgement == .perfect ? Design.accent : Design.textDim)
             }
             HStack(spacing: 10) {
@@ -231,6 +231,12 @@ struct PlayView: View {
     private func beginTouch(_ event: MultiTouchView.Event) {
         guard let snapshot = model.snapshot else { return }
         let chart = model.chartPoint(event.location, in: UIScreen.main.bounds.size)
+        // A touch inside an active block area is removed from the touch list:
+        // notes under it simply miss. Even-odd with the inset rect, matching
+        // the official TryGetBlockingBlock.
+        if BlockTouch.blocked(blocks: snapshot.blocks, x: Double(chart.x), y: Double(chart.y), aspect: model.aspect) {
+            return
+        }
         let now = model.time
         var best: (note: NoteSnapshot, judgement: Judgement)?
         for note in snapshot.notes where !note.fake {
@@ -258,5 +264,9 @@ struct PlayView: View {
         score.apply(judgement)
         lastJudgement = judgement
         lastJudgementDate = Date()
+        if judgement == .perfect || judgement == .good,
+           let note = model.snapshot?.notes.first(where: { $0.line == ref.line && $0.index == ref.index }) {
+            model.renderer?.addHitEffect(x: note.x, y: note.y, perfect: judgement == .perfect)
+        }
     }
 }

@@ -574,36 +574,31 @@ fn snapshot_rpe(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
 }
 
 fn rpe_block_snapshot(index: usize, b: &RpeBlockArea, bpm: &BpmList, t: f64, aspect: f64) -> BlockSnapshot {
-    let appear = bpm.time_beats(b.appear_time.beats());
-    let disappear = bpm.time_beats(b.disappear_time.beats());
-    // Active intervals are beat triples.
-    let intervals: Vec<(f64, f64)> = b
-        .active_intervals
-        .iter()
-        .map(|a| (bpm.time_beats(a.start_time.beats()), bpm.time_beats(a.end_time.beats())))
-        .collect();
-    let active = intervals.iter().any(|(s, e)| t >= *s && t < *e);
-    let visible = t >= appear && t < disappear;
+    let appear = b.appear_seconds(bpm);
+    let disappear = b.disappear_seconds(bpm);
+    let phase = b.phase_at(bpm, t);
+    let visible = phase != crate::runtime::BlockPhase::Hidden;
+    let active = phase == crate::runtime::BlockPhase::Active;
+    let ready = b.is_ready_at(bpm, t);
+    // Appear fade uses the same 0.5 s ramp as the official format.
     let alpha = if !visible {
         0.0
-    } else if !active && t < appear + 0.5 {
+    } else if !active && !b.is_active_at(bpm, appear) {
         ((t - appear) / 0.5).clamp(0.0, 1.0)
     } else {
         1.0
     };
-    let pct = |x: f64, y: f64| Vec2::new(2.0 * x - 1.0, (2.0 * y - 1.0) / aspect);
-    let bl = pct(b.bottom_left.x, b.bottom_left.y);
-    let tr = pct(b.top_right.x, b.top_right.y);
+    let tr = b.transform_at(bpm, t, aspect);
     BlockSnapshot {
         index,
-        x: (bl.x + tr.x) * 0.5,
-        y: (bl.y + tr.y) * 0.5,
-        half_x: (tr.x - bl.x).abs() * 0.5,
-        half_y: (tr.y - bl.y).abs() * 0.5,
-        rotation: 0.0,
+        x: tr.center.x,
+        y: tr.center.y,
+        half_x: tr.size.x * 0.5,
+        half_y: tr.size.y * 0.5,
+        rotation: tr.rotation,
         alpha,
         active,
-        ready: visible && !active && t < appear + 0.5,
+        ready,
         subtract: b.is_invert,
         visible,
     }

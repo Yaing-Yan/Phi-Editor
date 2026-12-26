@@ -222,3 +222,50 @@ public enum AudioClock {
         return consumed >= scheduled - 0.01
     }
 }
+
+/// Block-area touch blocking (official `TryGetBlockingBlock`).
+///
+/// A point is blocked when the even-odd count over the full rects and over the
+/// inset rects both come out odd. Normal blocks contribute positively, subtract
+/// blocks toggle; the inset is `0.05 * screenHeight`, clamped to 25% of the
+/// block's own half-size.
+public enum BlockTouch {
+    public static let insetLocal: Double = 0.05
+    public static let insetRatio: Double = 0.25
+
+    public static func blocked(blocks: [BlockSnapshot], x: Double, y: Double, aspect: Double) -> Bool {
+        let inset = insetLocal * 2.0 / max(aspect, 1e-6)
+        var normal = false
+        var subtract = false
+        var insetNormal = false
+        var insetSubtract = false
+        for b in blocks where b.active && b.visible {
+            let rad = b.rotation * .pi / 180
+            let dx = x - b.x
+            let dy = y - b.y
+            let localX = cos(rad) * dx + sin(rad) * dy
+            let localY = -sin(rad) * dx + cos(rad) * dy
+            let hx = abs(b.halfX)
+            let hy = abs(b.halfY)
+            guard hx > 1e-6 || hy > 1e-6 else { continue }
+            let sign = b.subtract ? 1.0 : -1.0
+            // The inset is clamped against the full block size (2 * half).
+            let ix = hx * (1.0 + 2.0 * sign * clampInset(inset, 2.0 * hx))
+            let iy = hy * (1.0 + 2.0 * sign * clampInset(inset, 2.0 * hy))
+            let inside = abs(localX) <= hx && abs(localY) <= hy
+            let insideInset = abs(localX) <= ix && abs(localY) <= iy
+            if b.subtract {
+                subtract = subtract != inside
+                insetSubtract = insetSubtract != insideInset
+            } else {
+                normal = normal || inside
+                insetNormal = insetNormal || insideInset
+            }
+        }
+        return (normal != subtract) && (insetNormal != insetSubtract)
+    }
+
+    private static func clampInset(_ inset: Double, _ half: Double) -> Double {
+        abs(half) < 1e-6 ? insetRatio : min(insetRatio, abs(inset / half))
+    }
+}

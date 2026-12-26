@@ -102,6 +102,7 @@ jobs:
         run: |
           mkdir -p build
           xcrun -sdk iphoneos metal -c App/Resources/Effects.metal -o build/Effects.air
+          xcrun -sdk iphoneos metal -c App/Resources/BlockArea.metal -o build/BlockArea.air
       - name: Generate the Xcode project
         run: xcodegen generate
       - name: Build the app (unsigned, arm64, Release)

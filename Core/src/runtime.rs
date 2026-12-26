@@ -342,6 +342,350 @@ fn rotate_center(center: Vec2, anchor: Vec2, delta: f64) -> Vec2 {
     anchor + Vec2::new(c * (center.x - anchor.x) - s * (center.y - anchor.y), s * (center.x - anchor.x) + c * (center.y - anchor.y))
 }
 
+// ---------------------------------------------------------------------------
+// RPE Next block areas (beat-triple intervals, independent tracks)
+// ---------------------------------------------------------------------------
+
+/// One RPE Next block-area track event, resolved to seconds.
+#[derive(Clone, Copy, Debug)]
+pub struct RpeBlockTrackEvent {
+    pub start_time: f64,
+    pub end_time: f64,
+    pub start: f64,
+    pub end: f64,
+    pub raw: u8,
+    pub left: f64,
+    pub right: f64,
+    pub bezier: Option<(f64, f64, f64, f64)>,
+    pub anchor: Vec2,
+    pub transform_start: f64,
+    pub transform_end: f64,
+    pub prefix: Mat3,
+}
+
+impl RpeBlockTrackEvent {
+    fn value(&self, p: f64) -> f64 {
+        if self.start == self.end {
+            return self.start;
+        }
+        let p = p.clamp(0.0, 1.0);
+        let curve = if let Some((p1x, p1y, p2x, p2y)) = self.bezier {
+            crate::tween::BezierTween::new((p1x, p1y), (p2x, p2y)).y(p)
+        } else {
+            // The reference's `BlockEasing` normalises the base curve onto the
+            // [left, right] sub-range and falls back to linear when that range
+            // is degenerate (e.g. a zeroed pair from an older chart).
+            let base = crate::tween::TWEEN_FUNCTIONS[self.raw as usize];
+            let begin = base(self.left);
+            let range = base(self.right) - begin;
+            if range.abs() < 1e-12 {
+                p
+            } else {
+                (base(self.left + (self.right - self.left) * p) - begin) / range
+            }
+        };
+        self.start + curve * (self.end - self.start)
+    }
+}
+
+/// A track (move X/Y, scale X/Y, rotation) of one RPE Next block area.
+#[derive(Clone, Debug, Default)]
+pub struct RpeBlockTrack {
+    pub events: Vec<RpeBlockTrackEvent>,
+}
+
+impl RpeBlockTrack {
+    fn sample(&self, t: f64) -> Option<(f64, RpeBlockTrackEvent)> {
+        let idx = self
+            .events
+            .partition_point(|e| e.start_time <= t + 1e-9)
+            .checked_sub(1)?;
+        let e = self.events[idx];
+        let p = if e.end_time <= e.start_time {
+            1.0
+        } else {
+            ((t - e.start_time) / (e.end_time - e.start_time)).clamp(0.0, 1.0)
+        };
+        Some((e.value(p), e))
+    }
+
+    fn value(&self, t: f64, fallback: f64) -> f64 {
+        self.sample(t).map(|(v, _)| v).unwrap_or(fallback)
+    }
+
+    /// Replay completed anchor deltas before each event (reference semantics).
+    fn prepare_anchors(&mut self, axis: usize) {
+        let mut prefix = Mat3::identity();
+        for i in 0..self.events.len() {
+            if i > 0 {
+                let prev = self.events[i - 1];
+                prefix = relative_block(axis, prev.transform_start, prev.transform_end, prev.anchor).mul(prefix);
+                prefix = relative_block(axis, prev.transform_end, self.events[i].transform_start, prev.anchor).mul(prefix);
+            }
+            self.events[i].prefix = prefix;
+        }
+    }
+
+    fn center(&self, t: f64, axis: usize, center: Vec2) -> Vec2 {
+        let fallback = if axis == 2 { 0.0 } else { 1.0 };
+        match self.sample(t) {
+            Some((value, e)) => {
+                let m = relative_block(axis, e.transform_start, value, e.anchor).mul(e.prefix);
+                m.transform_point(center)
+            }
+            None => center,
+        }
+    }
+}
+
+fn relative_block(axis: usize, start: f64, value: f64, anchor: Vec2) -> Mat3 {
+    let transform = if axis == 2 {
+        // RPE Next rotations are clockwise; chart space is counter-clockwise.
+        Mat3::rotation(-(value - start).to_radians())
+    } else {
+        let ratio = if start.abs() < 1e-12 { 1.0 } else { value / start };
+        let ratio = if ratio.is_finite() { ratio } else { 1.0 };
+        if axis == 0 {
+            Mat3::scale(ratio, 1.0)
+        } else {
+            Mat3::scale(1.0, ratio)
+        }
+    };
+    Mat3::translation(anchor).mul(transform).mul(Mat3::translation(Vec2::new(-anchor.x, -anchor.y)))
+}
+
+/// `axis` is `None` for absolute move tracks (they sample directly); scale and
+/// rotation tracks replay their anchor prefixes.
+fn rpe_block_track(events: &[RpeBlockEvent], bpm: &BpmList, center: Vec2, axis: Option<usize>) -> RpeBlockTrack {
+    let mut out = Vec::new();
+    for e in events {
+        let st = bpm.time_beats(e.start_time.beats());
+        let en = bpm.time_beats(e.end_time.beats());
+        if !st.is_finite() || !en.is_finite() || en < st {
+            continue;
+        }
+        let bezier = if e.bezier != 0 {
+            Some((e.bezier_points[0], e.bezier_points[1], e.bezier_points[2], e.bezier_points[3]))
+        } else {
+            None
+        };
+        out.push(RpeBlockTrackEvent {
+            start_time: st,
+            end_time: en,
+            start: e.start,
+            end: e.end,
+            raw: RPE_TWEEN_MAP[e.easing_type.clamp(0, 29) as usize],
+            left: e.easing_left,
+            right: e.easing_right,
+            bezier,
+            anchor: e
+                .anchor
+                .as_ref()
+                .map(|a| Vec2::new(a.x, a.y))
+                .unwrap_or(center),
+            transform_start: e.transform_start.unwrap_or(e.start),
+            transform_end: e.transform_end.unwrap_or(e.end),
+            prefix: Mat3::identity(),
+        });
+    }
+    out.sort_by(|a, b| a.start_time.total_cmp(&b.start_time));
+    let mut track = RpeBlockTrack { events: out };
+    if let Some(axis) = axis {
+        track.prepare_anchors(axis);
+    }
+    track
+}
+
+impl RpeBlockArea {
+    pub fn appear_seconds(&self, bpm: &BpmList) -> f64 {
+        bpm.time_beats(self.appear_time.beats())
+    }
+
+    pub fn disappear_seconds(&self, bpm: &BpmList) -> f64 {
+        bpm.time_beats(self.disappear_time.beats())
+    }
+
+    /// Merged active intervals (seconds) plus their ready-flash length.
+    pub fn intervals(&self, bpm: &BpmList) -> Vec<(f64, f64, f64)> {
+        let appear = self.appear_seconds(bpm);
+        let disappear = self.disappear_seconds(bpm);
+        let mut raw: Vec<(f64, f64, f64)> = self
+            .active_intervals
+            .iter()
+            .filter_map(|i| {
+                let s = bpm.time_beats(i.start_time.beats());
+                let e = bpm.time_beats(i.end_time.beats());
+                if !s.is_finite() || !e.is_finite() {
+                    return None;
+                }
+                let start = s.max(appear);
+                let end = e.min(disappear);
+                if end > start || (s == e && start == end) {
+                    Some((start, end, ready_flash_seconds(i.ready_flash.as_ref())))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        raw.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64, f64)> = Vec::new();
+        for item in raw {
+            match merged.last_mut() {
+                Some(last) if last.0 == item.0 => {
+                    last.1 = last.1.max(item.1);
+                    last.2 = last.2.max(item.2);
+                }
+                _ => merged.push(item),
+            }
+        }
+        merged
+    }
+
+    pub fn phase_at(&self, bpm: &BpmList, t: f64) -> BlockPhase {
+        let appear = self.appear_seconds(bpm);
+        let disappear = self.disappear_seconds(bpm);
+        if t < appear || t >= disappear {
+            BlockPhase::Hidden
+        } else if self.is_active_at(bpm, t) {
+            BlockPhase::Active
+        } else {
+            BlockPhase::Disabled
+        }
+    }
+
+    pub fn is_active_at(&self, bpm: &BpmList, t: f64) -> bool {
+        self.intervals(bpm)
+            .iter()
+            .rev()
+            .find(|(s, e, _)| e > s && *s <= t + 1e-9)
+            .is_some_and(|(_, e, _)| t + 1e-9 < *e)
+    }
+
+    /// Ready flash: within `ready_flash` seconds before an upcoming interval.
+    pub fn is_ready_at(&self, bpm: &BpmList, t: f64) -> bool {
+        if self.is_active_at(bpm, t) {
+            return false;
+        }
+        self.intervals(bpm)
+            .iter()
+            .find(|(s, _, _)| *s > t + 1e-9)
+            .is_some_and(|(s, _, flash)| *flash > 0.0 && t + 1e-9 >= s - flash)
+    }
+
+    /// Resolve the animated rectangle at `t` (canvas 1350x900, cropped to aspect).
+    pub fn transform_at(&self, bpm: &BpmList, t: f64, aspect: f64) -> BlockTransform {
+        let bl = Vec2::new(self.bottom_left.x, self.bottom_left.y);
+        let tr = Vec2::new(self.top_right.x, self.top_right.y);
+        let center = Vec2::new((bl.x + tr.x) * 0.5, (bl.y + tr.y) * 0.5);
+        let move_x = rpe_block_track(&self.move_x_events, bpm, center, None);
+        let move_y = rpe_block_track(&self.move_y_events, bpm, center, None);
+        let scale_x = rpe_block_track(&self.scale_x_events, bpm, center, Some(0));
+        let scale_y = rpe_block_track(&self.scale_y_events, bpm, center, Some(1));
+        let rotate = rpe_block_track(&self.rotate_events, bpm, center, Some(2));
+
+        let mut moved = scale_x.center(t, 0, center);
+        moved = scale_y.center(t, 1, moved);
+        moved = rotate.center(t, 2, moved);
+        moved = Vec2::new(
+            moved.x + (move_x.value(t, center.x) - center.x),
+            moved.y + (move_y.value(t, center.y) - center.y),
+        );
+
+        let logical_width = RPE_WIDTH.min(RPE_HEIGHT * aspect);
+        let unit = 2.0 / logical_width;
+        let size = Vec2::new(tr.x - bl.x, tr.y - bl.y);
+        BlockTransform {
+            center: Vec2::new(moved.x * unit, moved.y * unit),
+            size: Vec2::new(
+                (size.x * scale_x.value(t, 1.0)).abs() * unit,
+                (size.y * scale_y.value(t, 1.0)).abs() * unit,
+            ),
+            rotation: -rotate.value(t, 0.0),
+        }
+    }
+}
+
+/// `readyFlash` is seconds; `true` means the default 0.5 s, numbers are clamped.
+fn ready_flash_seconds(value: Option<&serde_json::Value>) -> f64 {
+    match value {
+        Some(serde_json::Value::Bool(true)) => 0.5,
+        Some(serde_json::Value::Bool(false)) => 0.0,
+        Some(serde_json::Value::Number(n)) => (n.as_f64().unwrap_or(0.5).max(0.0) * 1000.0).round() / 1000.0,
+        _ => 0.5,
+    }
+}
+
+/// Even-odd block blocking, matching the official `TryGetBlockingBlock`.
+pub fn block_touch_blocked(blocks: &[BlockTouchShape], p: Vec2) -> bool {
+    let mut normal = false;
+    let mut subtract = false;
+    let mut inset_normal = false;
+    let mut inset_subtract = false;
+    for b in blocks {
+        let local = Vec2::new(
+            b.cos * (p.x - b.center.x) + b.sin * (p.y - b.center.y),
+            -b.sin * (p.x - b.center.x) + b.cos * (p.y - b.center.y),
+        );
+        let inside = local.x.abs() <= b.half.x && local.y.abs() <= b.half.y;
+        let inside_inset = local.x.abs() <= b.inset_half.x && local.y.abs() <= b.inset_half.y;
+        if b.subtract {
+            subtract ^= inside;
+            inset_subtract ^= inside_inset;
+        } else {
+            normal |= inside;
+            inset_normal |= inside_inset;
+        }
+    }
+    (normal ^ subtract) && (inset_normal ^ inset_subtract)
+}
+
+/// Chart-space shape of one active block area, ready for touch tests.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockTouchShape {
+    pub center: Vec2,
+    pub half: Vec2,
+    pub inset_half: Vec2,
+    pub cos: f64,
+    pub sin: f64,
+    pub subtract: bool,
+}
+
+/// Official `maxBlockTouchInsetLocal` and its screen-height ratio clamp.
+pub const BLOCK_TOUCH_INSET_LOCAL: f64 = 0.05;
+pub const BLOCK_TOUCH_INSET_RATIO: f64 = 0.25;
+
+pub fn block_touch_inset_world(aspect: f64) -> f64 {
+    BLOCK_TOUCH_INSET_LOCAL * 2.0 / aspect
+}
+
+fn block_inset_local(size: f64, inset: f64) -> f64 {
+    if size.abs() < 1e-6 {
+        BLOCK_TOUCH_INSET_RATIO
+    } else {
+        (inset / size).abs().clamp(0.0, BLOCK_TOUCH_INSET_RATIO)
+    }
+}
+
+impl BlockTouchShape {
+    pub fn new(tr: BlockTransform, subtract: bool, aspect: f64) -> Self {
+        let inset = block_touch_inset_world(aspect);
+        let size = Vec2::new(tr.size.x.abs(), tr.size.y.abs());
+        let sign = if subtract { 1.0 } else { -1.0 };
+        let rad = tr.rotation.to_radians();
+        Self {
+            center: tr.center,
+            half: Vec2::new(size.x * 0.5, size.y * 0.5),
+            inset_half: Vec2::new(
+                size.x * (0.5 + sign * block_inset_local(size.x, inset)),
+                size.y * (0.5 + sign * block_inset_local(size.y, inset)),
+            ),
+            cos: rad.cos(),
+            sin: rad.sin(),
+            subtract,
+        }
+    }
+}
+
 impl OfficialBlockArea {
     pub fn phase(&self, t: f64) -> BlockPhase {
         if t < self.appear_time || t >= self.disappear_time {

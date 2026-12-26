@@ -841,6 +841,87 @@ fn check_flags_duplicates_bad_bpm_and_hold_order() {
 }
 
 #[test]
+fn rpe_next_block_uses_canvas_unit_and_interval_phases() {
+    use phi_core::runtime::BlockPhase;
+    let mut b = RpeBlockArea {
+        bottom_left: RpeAnchor::new(-120.0, -60.0),
+        top_right: RpeAnchor::new(120.0, 60.0),
+        appear_time: tv(0, 0, 1),
+        disappear_time: tv(16, 0, 1),
+        ..Default::default()
+    };
+    b.active_intervals = vec![
+        RpeActivation { start_time: tv(0, 0, 1), end_time: tv(3, 0, 1), ready_flash: None, ..Default::default() },
+        RpeActivation { start_time: tv(5, 0, 1), end_time: tv(7, 0, 1), ready_flash: None, ..Default::default() },
+    ];
+    let bpm = BpmList::new(vec![(0.0, 120.0), (4.0, 60.0)]);
+    for aspect in [1.0, 1.5, 16.0 / 9.0, 9.0 / 16.0] {
+        let tr = b.transform_at(&bpm, 0.0, aspect);
+        let unit = 2.0 / 1350.0f64.min(900.0 * aspect);
+        assert!((tr.size.x - 240.0 * unit).abs() < 1e-9, "aspect {aspect}: {}", tr.size.x);
+        assert!((tr.size.y - 120.0 * unit).abs() < 1e-9, "aspect {aspect}: {}", tr.size.y);
+    }
+    // 120 BPM for beats 0..4 (2 s), then 60 BPM. Interval 1 = [0, 1.5] s,
+    // interval 2 = [3, 5] s, disappear = 14 s.
+    assert_eq!(b.phase_at(&bpm, 0.5), BlockPhase::Active);
+    assert_eq!(b.phase_at(&bpm, 2.0), BlockPhase::Disabled);
+    assert_eq!(b.phase_at(&bpm, 2.5), BlockPhase::Disabled);
+    assert_eq!(b.phase_at(&bpm, 6.0), BlockPhase::Disabled);
+    assert_eq!(b.phase_at(&bpm, 14.5), BlockPhase::Hidden);
+}
+
+#[test]
+fn rpe_next_block_moves_and_rotates_clockwise() {
+    let mut b = RpeBlockArea {
+        bottom_left: RpeAnchor::new(-120.0, -60.0),
+        top_right: RpeAnchor::new(120.0, 60.0),
+        appear_time: tv(0, 0, 1),
+        disappear_time: tv(16, 0, 1),
+        ..Default::default()
+    };
+    b.move_x_events = vec![RpeBlockEvent {
+        start: 10.0,
+        end: 50.0,
+        start_time: tv(0, 0, 1),
+        end_time: tv(2, 0, 1),
+        easing_type: 1,
+        ..Default::default()
+    }];
+    let bpm = BpmList::new(vec![(0.0, 120.0)]);
+    let unit = 2.0 / 1350.0;
+    assert!((b.transform_at(&bpm, 0.0, 1.5).center.x - 10.0 * unit).abs() < 1e-9);
+    assert!((b.transform_at(&bpm, 0.5, 1.5).center.x - 30.0 * unit).abs() < 1e-9);
+    assert!((b.transform_at(&bpm, 1.0, 1.5).center.x - 50.0 * unit).abs() < 1e-9);
+    // A 90 degree RPE rotation is clockwise: -90 in chart space.
+    b.rotate_events = vec![RpeBlockEvent {
+        start: 0.0,
+        end: 90.0,
+        start_time: tv(0, 0, 1),
+        end_time: tv(2, 0, 1),
+        easing_type: 1,
+        ..Default::default()
+    }];
+    assert!((b.transform_at(&bpm, 1.0, 1.5).rotation + 90.0).abs() < 1e-9);
+}
+
+#[test]
+fn block_touch_blocking_uses_even_odd_with_inset() {
+    use phi_core::runtime::{block_touch_blocked, BlockTouchShape, BlockTransform};
+    use phi_core::math::Vec2;
+    let aspect = 16.0 / 9.0;
+    let tr = BlockTransform { center: Vec2::new(0.0, 0.0), size: Vec2::new(0.6, 0.6), rotation: 0.0 };
+    let normal = BlockTouchShape::new(tr, false, aspect);
+    let subtract = BlockTouchShape::new(tr, true, aspect);
+    // A point is blocked only when it is inside BOTH the full rect and the
+    // inset rect (the reference's even-odd test).
+    assert!(block_touch_blocked(&[normal], Vec2::new(0.0, 0.0)));
+    assert!(!block_touch_blocked(&[normal], Vec2::new(0.29, 0.0)));
+    assert!(!block_touch_blocked(&[normal], Vec2::new(0.4, 0.0)));
+    // A subtract block cancels a normal one.
+    assert!(!block_touch_blocked(&[normal, subtract], Vec2::new(0.0, 0.0)));
+}
+
+#[test]
 fn rpe_parser_rejects_malformed_json() {
     assert!(parse_rpe("{not json").is_err());
     assert!(parse_rpe("[]").is_err());

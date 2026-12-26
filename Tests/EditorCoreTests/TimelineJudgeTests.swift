@@ -94,3 +94,43 @@ final class JudgeTests: XCTestCase {
         XCTAssertNil(AutoPlay.target(in: notes, now: 3.0))
     }
 }
+
+final class BlockTouchTests: XCTestCase {
+    private func block(half: Double, subtract: Bool, rotation: Double = 0) -> BlockSnapshot {
+        BlockSnapshot(
+            index: 0, x: 0, y: 0, halfX: half, halfY: half, rotation: rotation,
+            alpha: 1, active: true, ready: false, subtract: subtract, visible: true
+        )
+    }
+
+    func testPointInsideBlockIsBlocked() {
+        let aspect = 16.0 / 9.0
+        XCTAssertTrue(BlockTouch.blocked(blocks: [block(half: 0.3, subtract: false)], x: 0, y: 0, aspect: aspect))
+        XCTAssertTrue(BlockTouch.blocked(blocks: [block(half: 0.3, subtract: false)], x: 0.2, y: 0.1, aspect: aspect))
+    }
+
+    func testPointOutsideTheInsetRectIsNotBlocked() {
+        let aspect = 16.0 / 9.0
+        // 0.3 half with the 0.05625 inset → inset half ~0.24.
+        XCTAssertFalse(BlockTouch.blocked(blocks: [block(half: 0.3, subtract: false)], x: 0.29, y: 0, aspect: aspect))
+        XCTAssertFalse(BlockTouch.blocked(blocks: [block(half: 0.3, subtract: false)], x: 0.5, y: 0, aspect: aspect))
+    }
+
+    func testSubtractCancelsNormal() {
+        let aspect = 16.0 / 9.0
+        let blocks = [block(half: 0.3, subtract: false), block(half: 0.3, subtract: true)]
+        XCTAssertFalse(BlockTouch.blocked(blocks: blocks, x: 0, y: 0, aspect: aspect))
+    }
+
+    func testInactiveBlockNeverBlocks() {
+        var b = block(half: 0.3, subtract: false)
+        b.active = false
+        XCTAssertFalse(BlockTouch.blocked(blocks: [b], x: 0, y: 0, aspect: 16.0 / 9.0))
+    }
+
+    func testRotationMovesTheTestPoint() {
+        let aspect = 16.0 / 9.0
+        // 90 degrees: the point (0.2, 0) lands at local (0, -0.2).
+        XCTAssertTrue(BlockTouch.blocked(blocks: [block(half: 0.3, subtract: false, rotation: 90)], x: 0.2, y: 0, aspect: aspect))
+    }
+}

@@ -55,3 +55,20 @@
 - `ChartInfo` 的时间戳字段（`created/updated/chartUpdated`）保留但不生成。
 - 格式转换的 `PEC` 分支不完整。
 - `extra.json` 的 `videos` 字段解析但渲染器不使用。
+
+## Gameplay visuals (Phi-TKC alignment)
+
+- Notes, holds, hit effects and the block-area material now use Phi-TKC's
+  default `nomo` pack and its constants (note width `0.13175016`, hold atlas
+  `[50, 50]`, hit-effect atlas `8x7`, duration 0.5 s, scale 0.9).
+- The block-area (noise zone) material is a Metal **approximation**: fill, edge
+  and glow are derived analytically from each rectangle's signed distance,
+  while the reference rasterises a CPU mask grid with six dilation passes.
+  Colours, opacity, displacement and ready-shine constants match; the exact
+  mask silhouette does not. Touch blocking (`BlockTouch`) follows the official
+  even-odd rule with the 0.05 inset and is unit tested.
+- The touch-shine term of the block material is not implemented.
+- `holdKeepHead`, `holdRepeat` and `holdCompact` are parsed from `info.yml` but
+  only `holdCompact`-less behaviour is implemented.
+- RPE Next noise layers (`noiseAreaLayers`) are parsed and preserved but their
+  custom GLSL skins are not executed.

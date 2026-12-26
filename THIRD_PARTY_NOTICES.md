@@ -15,6 +15,25 @@ under **GPL-3.0-only**.
 - The shader sources also carry attribution comments for upstream inspiration
   (godotshaders.com / shadertoy.com); those notices are preserved in the files.
 
+## Bundled gameplay art (`App/Resources/ResPack`, `App/Resources/BlockArea`)
+
+The note textures (`click/drag/flick/hold`, `hit_fx`), the noise-zone textures
+(`BlockNoise1`, `PointNoise`, `noise`, `FD_Noise_00000`, `TouchHover`, `spark`,
+`displace`) and their `info.yml` are the `nomo` resource pack shipped with
+Phi-TKC / Phi-TKC-render-lib (credits: 星鹿ELEC, 不会读谱的FW小赵呀).
+
+- Source: Phi-TKC-render-lib `assets/respack`, `prpr/assets/blockarea`
+- License: **GPL-3.0-only**, as part of those repositories
+- They are bundled as data, not linked into the MIT-licensed code, but the
+  combined distribution should be treated as GPL-3.0. Replace them with your
+  own pack before distributing under a different license.
+
+## Saira SemiBold (`App/Resources/Fonts/Saira-SemiBold.ttf`)
+
+Copyright 2020 The Saira Project Authors, licensed under the **SIL Open Font
+License 1.1** (`App/Resources/Fonts/OFL.txt`). Static instance generated with
+FontTools from the variable font; provenance in `App/Resources/Fonts/SOURCE.txt`.
+
 ## Reference projects consulted (not copied)
 
 - Phi-TKC-render-lib (GPL-3.0-only) — format semantics, easing functions,

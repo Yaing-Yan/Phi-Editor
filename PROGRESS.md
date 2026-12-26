@@ -39,6 +39,8 @@
 - [x] 新应用图标（用户提供的霓虹钻石徽章）
 - [x] 准确性测试 26 项（缓动对照参考公式、BPM 积分、快照几何、Controls、未知字段、编辑校验、富字段往返、info.yml 往返、检查规则、真实样本不变量/幂等）
 - [x] 修复 Hold 尾端坐标：`hold_end_x/y` 改为世界坐标（此前是局部坐标，判定线平移/旋转后 Hold 会画错）
+- [x] 游玩视觉对齐 Phi-TKC：内置 `nomo` respack（click/drag/flick/hold/hit_fx）、Hold 图集头尾、打击特效、Saira 字体
+- [x] 噪域：补齐 RPE Next 移动/旋转/缩放轨道与 ready 闪烁、Metal 噪域材质、官方 even-odd 遮挡判定
 - [x] 修复侧载 App 文件选择器无响应（UIKit 文档选择器 + asCopy）
 - [x] 修复沉浸录入时间戳（uptime → 谱面时间）并加点击涟漪
 - [x] 修复 RPE `visible` 判定：alpha 已含 visibleTime 窗口，去掉重复的绝对时间比较

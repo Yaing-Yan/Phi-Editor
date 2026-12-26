@@ -6,6 +6,10 @@
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
+    <key>UIAppFonts</key>
+    <array>
+        <string>Saira-SemiBold.ttf</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>Phi-Editor</string>
     <key>CFBundleName</key>

@@ -17,7 +17,7 @@
 - [ ] 自定义 shader 渲染（10 个内置 shader 已移植为 Metal 后处理）
 - [x] GIF 渲染（isGif 判定线按 gifEvents 进度取帧；未在真机验证）
 - [ ] 文字事件在 Metal 中的渲染（当前为 SwiftUI 叠加层）
-- [ ] OGG 解码（引入 Vorbis 解码器）
+- [x] OGG 解码（stb_vorbis，真实样本验证：2ch 44.1kHz 139.68s）
 - [x] 自动保存 / 备份 / 恢复（BackupStore + 30s 自动保存 + 项目右键恢复）
 - [ ] 时间轴：框选（多选、批量删除/复制/粘贴已实现）
 - [ ] 预览区：拉伸 Hold、画布缩放（音符 X 拖动已实现）

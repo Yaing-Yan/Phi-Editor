@@ -14,7 +14,7 @@
 
 - [ ] 首次运行 CI 工作流并修复构建问题
 - [ ] 真机安装（自行签名）与崩溃收集
-- [ ] 渲染器接入内置/自定义 shader
+- [ ] 自定义 shader 渲染（10 个内置 shader 已移植为 Metal 后处理）
 - [x] GIF 渲染（isGif 判定线按 gifEvents 进度取帧；未在真机验证）
 - [ ] 文字事件在 Metal 中的渲染（当前为 SwiftUI 叠加层）
 - [ ] OGG 解码（引入 Vorbis 解码器）

@@ -33,6 +33,7 @@
 - [x] 核心：incline/skew 快照、PEC timeline、直接打开 JSON/PEC 文件、批量编辑
 - [x] 视频背景：AVPlayerLayer 图层、与谱面时钟同步、alpha/dim/scale（未在真机验证）
 - [x] GIF：快照 `gif` 进度 + 渲染器按帧绘制（未在真机验证）
+- [x] 内置 shader 后处理：10 个 GLSL 移植为 Metal、离屏乒乓（未在真机验证）
 
 ## 下一步
 

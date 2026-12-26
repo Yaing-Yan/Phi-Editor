@@ -47,6 +47,12 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
     private var backgroundTexture: MTLTexture?
     /// Frame count per decoded GIF texture (keyed by the package path).
     private var gifFrameCounts: [String: Int] = [:]
+    /// Post-processing state (built-in shaders ported to Metal).
+    private var fxPipelines: [String: MTLRenderPipelineState] = [:]
+    private var fxPassThrough: MTLRenderPipelineState?
+    private var offscreenA: MTLTexture?
+    private var offscreenB: MTLTexture?
+    private var offscreenSize = SIMD2<Int>(0, 0)
 
     init?(device: MTLDevice) {
         guard let queue = device.makeCommandQueue() else { return nil }
@@ -56,6 +62,7 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         buildPipeline()
         whiteTexture = makeSolidTexture(color: SIMD4<Float>(1, 1, 1, 1))
         buildProceduralTextures()
+        buildEffects()
     }
 
     // MARK: - GIF
@@ -364,39 +371,343 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
 
     // MARK: - MTKViewDelegate
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        ensureOffscreen(SIMD2<Int>(Int(size.width), Int(size.height)))
+    }
 
     func draw(in view: MTKView) {
-        guard let pipeline,
-              let drawable = view.currentDrawable,
+        guard let drawable = view.currentDrawable,
               let descriptor = view.currentRenderPassDescriptor,
-              let commandBuffer = queue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor)
+              let commandBuffer = queue.makeCommandBuffer()
         else { return }
 
-        let batches = buildVertices()
-        if !vertices.isEmpty {
-            let length = vertices.count * MemoryLayout<ChartVertex>.stride
-            if vertexBuffer == nil || (vertexBuffer?.length ?? 0) < length {
-                vertexBuffer = device.makeBuffer(length: max(length, 4096), options: .storageModeShared)
+        let activeEffects = (snapshot?.effects ?? []).filter { $0.active }
+        let useEffects = !activeEffects.isEmpty && fxPassThrough != nil
+
+        if useEffects, let a = offscreenA, let b = offscreenB {
+            // 1. Scene into offscreen A.
+            let scene = MTLRenderPassDescriptor()
+            scene.colorAttachments[0].texture = a
+            scene.colorAttachments[0].loadAction = .clear
+            scene.colorAttachments[0].storeAction = .store
+            scene.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: scene) {
+                encodeScene(into: enc)
+                enc.endEncoding()
             }
-            if let buffer = vertexBuffer {
-                vertices.withUnsafeBytes { raw in
-                    if let base = raw.baseAddress {
-                        buffer.contents().copyMemory(from: base, byteCount: length)
-                    }
-                }
-                encoder.setRenderPipelineState(pipeline)
-                encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-                for (name, start, count) in batches {
-                    encoder.setFragmentTexture(texture(named: name), index: 0)
-                    encoder.drawPrimitives(type: .triangle, vertexStart: start, vertexCount: count)
+            // 2. One full-screen pass per active effect (ping-pong).
+            var input = a
+            var output = b
+            let resolution = SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height))
+            for effect in activeEffects {
+                guard let pipeline = fxPipelines[effect.name] else { continue }
+                let desc = MTLRenderPassDescriptor()
+                desc.colorAttachments[0].texture = output
+                desc.colorAttachments[0].loadAction = .clear
+                desc.colorAttachments[0].storeAction = .store
+                desc.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+                guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: desc) else { continue }
+                enc.setRenderPipelineState(pipeline)
+                enc.setFragmentTexture(input, index: 0)
+                var uniforms = self.uniforms(for: effect, resolution: resolution)
+                enc.setFragmentBytes(&uniforms, length: MemoryLayout<FXUniforms>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+                swap(&input, &output)
+            }
+            // 3. Present the final texture.
+            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor), let passthrough = fxPassThrough {
+                enc.setRenderPipelineState(passthrough)
+                enc.setFragmentTexture(input, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+        } else if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) {
+            encodeScene(into: enc)
+            enc.endEncoding()
+        }
+
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+    }
+
+    /// Draw the chart geometry with the given encoder.
+    private func encodeScene(into encoder: MTLRenderCommandEncoder) {
+        guard let pipeline else { return }
+        let batches = buildVertices()
+        guard !vertices.isEmpty else { return }
+        let length = vertices.count * MemoryLayout<ChartVertex>.stride
+        if vertexBuffer == nil || (vertexBuffer?.length ?? 0) < length {
+            vertexBuffer = device.makeBuffer(length: max(length, 4096), options: .storageModeShared)
+        }
+        guard let buffer = vertexBuffer else { return }
+        vertices.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                buffer.contents().copyMemory(from: base, byteCount: length)
+            }
+        }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBuffer(buffer, offset: 0, index: 0)
+        for (name, start, count) in batches {
+            encoder.setFragmentTexture(texture(named: name), index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: start, vertexCount: count)
+        }
+    }
+
+    // MARK: - Post-processing effects
+
+    private struct FXUniforms {
+        var p0 = SIMD4<Float>(0, 0, 0, 0)
+        var p1 = SIMD4<Float>(0, 0, 0, 0)
+        var p2 = SIMD4<Float>(0, 0, 0, 0)
+        var p3 = SIMD4<Float>(0, 0, 0, 0)
+        var resolution = SIMD2<Float>(0, 0)
+        var time: Float = 0
+        var pad: Float = 0
+    }
+
+    /// Uniform order of each built-in shader (excluding screenTexture,
+    /// screenSize and time, which come from the renderer).
+    private static let uniformOrder: [String: [String]] = [
+        "grayscale": ["factor"],
+        "pixel": ["size"],
+        "chromatic": ["sampleCount", "power"],
+        "vignette": ["color", "extend", "radius"],
+        "noise": ["seed", "power"],
+        "fisheye": ["power"],
+        "shockwave": ["progress", "centerX", "centerY", "width", "distortion", "expand"],
+        "circleBlur": ["size"],
+        "radialBlur": ["centerX", "centerY", "power", "sampleCount"],
+        "glitch": ["power", "rate", "speed", "blockCount", "colorRate"],
+    ]
+
+    private static let fxShaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct FXUniforms {
+        float4 p0;
+        float4 p1;
+        float4 p2;
+        float4 p3;
+        float2 resolution;
+        float time;
+        float pad;
+    };
+
+    struct FXOut {
+        float4 position [[position]];
+        float2 uv;
+    };
+
+    vertex FXOut fx_vertex(uint vid [[vertex_id]]) {
+        float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+        float2 uv[3] = { float2(0.0, 1.0), float2(2.0, 1.0), float2(0.0, -1.0) };
+        FXOut o;
+        o.position = float4(pos[vid], 0.0, 1.0);
+        o.uv = uv[vid];
+        return o;
+    }
+
+    fragment float4 fx_passthrough(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        return tex.sample(s, in.uv);
+    }
+
+    fragment float4 fx_grayscale(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float4 color = tex.sample(s, in.uv);
+        float3 lum = float3(0.299, 0.587, 0.114);
+        float3 gray = float3(dot(lum, color.rgb));
+        return float4(mix(color.rgb, gray, u.p0.x), color.a);
+    }
+
+    fragment float4 fx_pixel(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float2 factor = u.resolution / max(u.p0.x, 1.0);
+        float x = floor(in.uv.x * factor.x + 0.5) / factor.x;
+        float y = floor(in.uv.y * factor.y + 0.5) / factor.y;
+        return tex.sample(s, float2(x, y));
+    }
+
+    fragment float4 fx_chromatic(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        int n = max(2, int(u.p0.x));
+        float power = u.p0.y;
+        float3 sum = float3(0.0);
+        float3 c = float3(0.0);
+        float2 offset = (in.uv - float2(0.5)) * float2(1.0, -1.0);
+        for (int i = 0; i < 64; ++i) {
+            if (i >= n) break;
+            float t = 2.0 * float(i) / float(n - 1);
+            float3 slice = max(float3(1.0 - t, 1.0 - abs(t - 1.0), t - 1.0), 0.0);
+            sum += slice;
+            c += slice * tex.sample(s, in.uv + (t - 1.0) * power * offset).rgb;
+        }
+        return float4(c / max(sum, float3(0.0001)), 1.0);
+    }
+
+    fragment float4 fx_vignette(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float2 new_uv = in.uv * (1.0 - in.uv.yx);
+        float vig = new_uv.x * new_uv.y * u.p1.y;
+        vig = pow(vig, u.p1.x);
+        return mix(u.p0, tex.sample(s, in.uv), vig);
+    }
+
+    fragment float4 fx_noise(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float2 pos = in.uv + float2(u.p0.x, 0.0);
+        float2 r = fract(sin(float2(dot(pos, float2(12.9898, 78.233)), dot(pos, float2(-148.998, -65.233)))) * 43758.5453);
+        float2 new_uv = in.uv + (r - float2(0.5)) * u.p0.y;
+        return tex.sample(s, new_uv);
+    }
+
+    fragment float4 fx_fisheye(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float aspect = u.resolution.x / max(u.resolution.y, 1.0);
+        float2 p = float2(in.uv.x, in.uv.y * u.resolution.y / max(u.resolution.x, 1.0));
+        float2 m = float2(0.5, 0.5 / aspect);
+        float2 d = p - m;
+        float r = sqrt(dot(d, d));
+        float new_power = (2.0 * 3.141592 / (2.0 * sqrt(dot(m, m)))) * u.p0.x;
+        float bind = new_power > 0.0 ? sqrt(dot(m, m)) : (aspect < 1.0 ? m.x : m.y);
+        float2 nuv;
+        if (new_power > 0.0) {
+            nuv = m + normalize(d) * tan(r * new_power) * bind / tan(bind * new_power);
+        } else {
+            nuv = m + normalize(d) * atan(r * -new_power * 10.0) * bind / atan(-new_power * bind * 10.0);
+        }
+        return tex.sample(s, float2(nuv.x, nuv.y * aspect));
+    }
+
+    fragment float4 fx_shockwave(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float aspect = u.resolution.y / max(u.resolution.x, 1.0);
+        float2 center = float2(u.p0.y, (u.p0.z - 0.5) * aspect + 0.5);
+        float2 tc = in.uv;
+        tc.y = (tc.y - 0.5) * aspect + 0.5;
+        float dist = distance(tc, center);
+        float progress = max(u.p0.x, 0.0001);
+        float width = u.p0.w;
+        if (progress - width <= dist && dist <= progress + width) {
+            float diff = dist - progress;
+            float scale_diff = 1.0 - pow(abs(diff * u.p1.y), u.p1.x);
+            float dt = diff * scale_diff;
+            float2 dir = normalize(tc - center);
+            tc += ((dir * dt) / (progress * max(dist, 0.0001) * 40.0));
+            float4 color = tex.sample(s, float2(tc.x, (tc.y - 0.5) / aspect + 0.5));
+            color += (color * scale_diff) / (progress * max(dist, 0.0001) * 40.0);
+            return color;
+        }
+        return tex.sample(s, float2(tc.x, (tc.y - 0.5) / aspect + 0.5));
+    }
+
+    fragment float4 fx_circleBlur(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float4 c = tex.sample(s, in.uv);
+        float length = dot(c, c);
+        float2 pixel_size = 1.0 / max(u.resolution, float2(1.0));
+        int size = int(u.p0.x);
+        for (int x = -size; x < size; x++) {
+            for (int y = -size; y < size; ++y) {
+                if (x * x + y * y > size * size) continue;
+                float4 new_c = tex.sample(s, in.uv + pixel_size * float2(x, y));
+                float new_length = dot(new_c, new_c);
+                if (new_length > length) {
+                    length = new_length;
+                    c = new_c;
                 }
             }
         }
-        encoder.endEncoding()
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
+        return c;
+    }
+
+    fragment float4 fx_radialBlur(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float2 direction = in.uv - float2(u.p0.x, u.p0.y);
+        float3 c = float3(0.0);
+        int n = max(1, int(u.p0.w));
+        float f = 1.0 / float(n);
+        for (int i = 0; i < 64; ++i) {
+            if (i >= n) break;
+            c += tex.sample(s, in.uv - u.p0.z * direction * float(i)).rgb * f;
+        }
+        return float4(c, 1.0);
+    }
+
+    fragment float4 fx_glitch(FXOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant FXUniforms &u [[buffer(0)]]) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float seed = floor(u.time * u.p0.z);
+        float r0 = fract(543.2543 * sin(dot(float2(seed, seed), float2(3525.46, -54.3415))));
+        float enable_shift = float(r0 < u.p0.y);
+        float2 fixed_uv = in.uv;
+        float block_seed = floor(in.uv.y * u.p0.w) / u.p0.w + u.time;
+        float rb = fract(543.2543 * sin(dot(float2(block_seed, block_seed), float2(3525.46, -54.3415))));
+        fixed_uv.x += (rb - 0.5) * u.p0.x * enable_shift;
+        float4 pixel_color = tex.sample(s, fixed_uv);
+        pixel_color.r = mix(pixel_color.r, tex.sample(s, fixed_uv + float2(u.p1.x, 0.0)).r, enable_shift);
+        pixel_color.b = mix(pixel_color.b, tex.sample(s, fixed_uv - float2(u.p1.x, 0.0)).b, enable_shift);
+        return pixel_color;
+    }
+    """
+
+    private func buildEffects() {
+        guard let library = try? device.makeLibrary(source: Self.fxShaderSource, options: nil) else { return }
+        let vertex = library.makeFunction(name: "fx_vertex")
+        func make(_ name: String) -> MTLRenderPipelineState? {
+            guard let fragment = library.makeFunction(name: name) else { return nil }
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = vertex
+            desc.fragmentFunction = fragment
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            return try? device.makeRenderPipelineState(descriptor: desc)
+        }
+        fxPassThrough = make("fx_passthrough")
+        for name in Self.uniformOrder.keys {
+            if let pipeline = make("fx_\(name)") {
+                fxPipelines[name] = pipeline
+            }
+        }
+    }
+
+    /// Pack the effect's uniform values into the fixed-size buffer.
+    private func uniforms(for effect: EffectSnapshot, resolution: SIMD2<Float>) -> FXUniforms {
+        var u = FXUniforms()
+        u.resolution = resolution
+        u.time = Float(snapshot?.time ?? 0)
+        var flat = [Float](repeating: 0, count: 16)
+        var index = 0
+        for name in Self.uniformOrder[effect.name] ?? [] {
+            guard let uniform = effect.uniforms.first(where: { $0.name == name }) else { continue }
+            for value in uniform.values {
+                if index < 16 {
+                    flat[index] = Float(value)
+                    index += 1
+                }
+            }
+        }
+        u.p0 = SIMD4<Float>(flat[0], flat[1], flat[2], flat[3])
+        u.p1 = SIMD4<Float>(flat[4], flat[5], flat[6], flat[7])
+        u.p2 = SIMD4<Float>(flat[8], flat[9], flat[10], flat[11])
+        u.p3 = SIMD4<Float>(flat[12], flat[13], flat[14], flat[15])
+        return u
+    }
+
+    /// (Re)create the offscreen ping-pong targets.
+    private func ensureOffscreen(_ size: SIMD2<Int>) {
+        if size == offscreenSize, offscreenA != nil { return }
+        offscreenSize = size
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: max(1, size.x),
+            height: max(1, size.y),
+            mipmapped: false
+        )
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = .private
+        offscreenA = device.makeTexture(descriptor: descriptor)
+        offscreenB = device.makeTexture(descriptor: descriptor)
     }
 }
 

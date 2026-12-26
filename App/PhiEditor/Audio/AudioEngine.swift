@@ -20,6 +20,8 @@ final class AudioEngine: ObservableObject {
     private var file: AVAudioFile?
     private var sampleRate: Double = 44100
     private var startOffset: Double = 0
+    /// Frames scheduled by the current `play(from:)` segment.
+    private var scheduledFrames: AVAudioFramePosition = 0
     private var anchorHost: CFAbsoluteTime = 0
     private var playing = false
 
@@ -142,6 +144,7 @@ final class AudioEngine: ObservableObject {
         }
         let frameCount = AVAudioFrameCount(file.length - startFrame)
         player.scheduleSegment(file, startingFrame: startFrame, frameCount: frameCount, at: nil, completionHandler: nil)
+        scheduledFrames = file.length - startFrame
         startOffset = time
         anchorHost = CFAbsoluteTimeGetCurrent()
         player.play()

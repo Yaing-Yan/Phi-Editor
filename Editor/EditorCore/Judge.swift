@@ -186,3 +186,39 @@ public enum AutoPlay {
         return best?.index
     }
 }
+
+/// Pure audio-clock arithmetic, kept out of `AVAudioEngine` so it is testable.
+public enum AudioClock {
+    /// Chart time for a scheduled segment.
+    ///
+    /// `consumedSamples` is the player node's sample time relative to the
+    /// segment start. It is `nil` once the node has finished or the engine
+    /// stopped, which must mean "the segment ended", not "go back to the
+    /// segment start".
+    public static func chartTime(
+        startOffset: Double,
+        scheduledFrames: Int64,
+        sampleRate: Double,
+        consumedSamples: Int64?,
+        duration: Double
+    ) -> Double {
+        let scheduled = sampleRate > 0 ? Double(scheduledFrames) / sampleRate : 0
+        let consumed = consumedSamples.map { sampleRate > 0 ? Double($0) / sampleRate : 0 } ?? scheduled
+        return min(max(0, startOffset + max(0, consumed)), max(duration, startOffset + scheduled))
+    }
+
+    /// True once the scheduled segment has played to its end.
+    public static func isFinished(
+        startOffset: Double,
+        scheduledFrames: Int64,
+        sampleRate: Double,
+        consumedSamples: Int64?,
+        duration: Double
+    ) -> Bool {
+        if startOffset >= duration - 0.01 { return true }
+        let scheduled = sampleRate > 0 ? Double(scheduledFrames) / sampleRate : 0
+        guard let consumedSamples else { return scheduled > 0 }
+        let consumed = sampleRate > 0 ? Double(consumedSamples) / sampleRate : 0
+        return consumed >= scheduled - 0.01
+    }
+}

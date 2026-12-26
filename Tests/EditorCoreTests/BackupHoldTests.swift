@@ -61,3 +61,48 @@ final class HoldJudgeTests: XCTestCase {
         XCTAssertFalse(state.released)
     }
 }
+
+final class AudioClockTests: XCTestCase {
+    func testFinishedSegmentHoldsAtItsEnd() {
+        // 10 s segment from 0 s at 44100 Hz: 441000 frames. When the node has
+        // finished (consumedSamples == nil) the clock must not jump back.
+        let t = AudioClock.chartTime(
+            startOffset: 0, scheduledFrames: 441_000, sampleRate: 44100,
+            consumedSamples: nil, duration: 10.0
+        )
+        XCTAssertEqual(t, 10.0, accuracy: 1e-9)
+    }
+
+    func testConsumedSamplesAdvanceTheClock() {
+        let t = AudioClock.chartTime(
+            startOffset: 5, scheduledFrames: 220_500, sampleRate: 44100,
+            consumedSamples: 44_100, duration: 20.0
+        )
+        XCTAssertEqual(t, 6.0, accuracy: 1e-9)
+    }
+
+    func testSegmentFromTheMiddleEndsAtTheFileEnd() {
+        // 5 s segment starting at 5 s of a 10 s file.
+        let t = AudioClock.chartTime(
+            startOffset: 5, scheduledFrames: 220_500, sampleRate: 44100,
+            consumedSamples: nil, duration: 10.0
+        )
+        XCTAssertEqual(t, 10.0, accuracy: 1e-9)
+    }
+
+    func testFinishDetection() {
+        XCTAssertTrue(AudioClock.isFinished(
+            startOffset: 0, scheduledFrames: 441_000, sampleRate: 44100,
+            consumedSamples: nil, duration: 10.0
+        ))
+        XCTAssertFalse(AudioClock.isFinished(
+            startOffset: 0, scheduledFrames: 441_000, sampleRate: 44100,
+            consumedSamples: 44_100, duration: 10.0
+        ))
+        // Seeking to the very end counts as finished.
+        XCTAssertTrue(AudioClock.isFinished(
+            startOffset: 10.0, scheduledFrames: 0, sampleRate: 44100,
+            consumedSamples: 0, duration: 10.0
+        ))
+    }
+}

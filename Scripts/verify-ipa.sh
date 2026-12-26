@@ -130,6 +130,21 @@ if exe and prefix + exe in names:
         else:
             note("warning: no LC_BUILD_VERSION/LC_VERSION_MIN found")
 
+# Gameplay art and the HUD font must ship: the app looks for them at the
+# bundle root (Xcode flattens resource folders) or under Resources/ResPack.
+required = [
+    ("respack click", ["click.png"]),
+    ("respack hold", ["hold.png"]),
+    ("respack hit fx", ["hit_fx.png"]),
+    ("block noise", ["BlockNoise1.png"]),
+    ("block spark", ["PointNoise.png"]),
+    ("HUD font", ["Saira-SemiBold.ttf"]),
+    ("block shader", ["BlockArea.metal", "default.metallib"]),
+]
+for label, candidates in required:
+    if not any(any(n.endswith("/" + c) for n in names) for c in candidates):
+        fail(f"missing {label} ({' or '.join(candidates)})")
+
 frameworks = [n for n in names if "/Frameworks/" in n and n.endswith(".dylib")]
 note(f"bundled dylibs: {len(frameworks)}")
 

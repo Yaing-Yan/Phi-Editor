@@ -56,7 +56,7 @@ fragment float4 fx_chromatic(FXOut in [[stage_in]], texture2d<float> tex [[textu
     for (int i = 0; i < 64; ++i) {
         if (i >= n) break;
         float t = 2.0 * float(i) / float(n - 1);
-        float3 slice = max(float3(1.0 - t, 1.0 - abs(t - 1.0), t - 1.0), 0.0);
+        float3 slice = max(float3(1.0 - t, 1.0 - abs(t - 1.0), t - 1.0), float3(0.0));
         sum += slice;
         c += slice * tex.sample(s, in.uv + (t - 1.0) * power * offset).rgb;
     }

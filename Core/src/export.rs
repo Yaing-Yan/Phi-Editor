@@ -8,6 +8,7 @@
 use crate::model::*;
 use crate::runtime::{OFFICIAL_NOTE_X_SCALE, RPE_WIDTH};
 use crate::time::Triple;
+use crate::pec::{parse_pec, PecDocument};
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
 use std::io::Write;
@@ -196,8 +197,17 @@ pub fn conversion_plan(doc: &ChartDocument, target: ChartFormat) -> ConversionPl
             unsupported.push("PEC cannot express Official blockAreaList".into());
             unsupported.push("PEC cannot express Official per-line BPM beyond the first".into());
         }
-        (ChartFormat::Pec, ChartFormat::Rpe) | (ChartFormat::Pec, ChartFormat::Phigros) => {
+        (ChartFormat::Pec, ChartFormat::Rpe) => {
             notes.push("PEC beat times are reconstructed using the PEC BPM list".into());
+            notes.push("PEC has no chart metadata; info.yml keeps the defaults".into());
+            notes.push("PEC speed units differ from RPE: line speeds are scaled so the floor integral matches, note speeds are kept raw".into());
+            notes.push("PEC does not support XY separation; RPE gets a single moveX/moveY pair".into());
+        }
+        (ChartFormat::Pec, ChartFormat::Phigros) => {
+            notes.push("PEC beat times are reconstructed using the PEC BPM list".into());
+            notes.push("PEC has no chart metadata; info.yml keeps the defaults".into());
+            notes.push("PEC line speed events have no Official equivalent and are dropped".into());
+            notes.push("PEC supports at most 30 judge lines".into());
         }
         _ => {
             notes.push("Conversion is a no-op for the same format".into());
@@ -299,26 +309,8 @@ fn rpe_from(doc: &ChartDocument) -> Result<RpeChart> {
         return Ok(chart);
     }
     if let Some(p) = &doc.pec {
-        // Minimal PEC -> RPE conversion via re-parse is out of scope here;
-        // preserve the body as-is and report through the plan.
-        let mut chart = RpeChart::default();
-        chart.meta.offset = 0;
-        chart.bpm_list.push(RpeBpmItem {
-            bpm: 120.0,
-            start_time: TripleValue::Array(vec![json!(0), json!(0), json!(1)]),
-            ..Default::default()
-        });
-        chart.judge_line_list.push(RpeJudgeLine {
-            name: "Untitled".into(),
-            texture: "line.png".into(),
-            anchor: RpeAnchor::new(0.5, 0.5),
-            event_layers: vec![Some(RpeEventLayer::default())],
-            notes: Some(vec![]),
-            is_cover: 1,
-            ..Default::default()
-        });
-        let _ = p;
-        return Ok(chart);
+        let pec = parse_pec(&p.lines.join("\n")).context("PEC chart is not parseable")?;
+        return Ok(rpe_from_pec(&pec));
     }
     Err(anyhow::anyhow!("no chart body to convert"))
 }
@@ -359,6 +351,10 @@ where
 fn official_from(doc: &ChartDocument) -> Result<OfficialChart> {
     if let Some(o) = &doc.official {
         return Ok(o.clone());
+    }
+    if let Some(p) = &doc.pec {
+        let pec = parse_pec(&p.lines.join("\n")).context("PEC chart is not parseable")?;
+        return Ok(official_from_pec(&pec));
     }
     if let Some(r) = &doc.rpe {
         let mut chart = OfficialChart {
@@ -405,7 +401,302 @@ fn official_from(doc: &ChartDocument) -> Result<OfficialChart> {
 }
 
 fn pec_from(doc: &ChartDocument) -> PecChart {
-    PecChart { lines: vec!["0".into()] }
+    let text = match doc.format {
+        ChartFormat::Rpe => doc.rpe.as_ref().map(rpe_to_pec_text).unwrap_or_else(|| "0\nbp 0 120\n".into()),
+        ChartFormat::Phigros => doc.official.as_ref().map(official_to_pec_text).unwrap_or_else(|| "0\nbp 0 120\n".into()),
+        ChartFormat::Pec => doc.pec.as_ref().map(|p| p.lines.join("\n")).unwrap_or_else(|| "0\n".into()),
+    };
+    PecChart { lines: text.lines().map(str::to_string).collect() }
+}
+
+/// PEC -> Official.
+///
+/// Official stores normalised positions (`0..1`, shifted by -0.5 at runtime),
+/// tick times and 0..1 alpha. PEC line speed events have no exact Official
+/// equivalent, so they are dropped and reported by the conversion plan.
+fn official_from_pec(pec: &PecDocument) -> OfficialChart {
+    let mut chart = OfficialChart {
+        format_version: 3,
+        offset: pec.offset_seconds(),
+        ..Default::default()
+    };
+    let bpm = pec.bpm_list.first().map(|(_, b)| *b).unwrap_or(120.0);
+    for line in &pec.lines {
+        let mut oline = OfficialJudgeLine { bpm, ..Default::default() };
+        if !line.move_x.is_empty() || !line.move_y.is_empty() {
+            // Official move events pair X (start/end) with Y (start2/end2).
+            let len = line.move_x.len().max(line.move_y.len());
+            for i in 0..len {
+                let x0 = line.move_x.get(i).map(|e| (e.start_time, e.end_time, e.end)).unwrap_or((0.0, 0.0, 1024.0));
+                let y0 = line.move_y.get(i).map(|e| (e.start_time, e.end_time, e.end)).unwrap_or((0.0, 0.0, 700.0));
+                oline.move_events.push(OfficialEvent {
+                    start_time: x0.0,
+                    end_time: x0.1,
+                    start: x0.2 / 2048.0,
+                    end: x0.2 / 2048.0,
+                    start2: y0.2 / 1400.0,
+                    end2: y0.2 / 1400.0,
+                    ..Default::default()
+                });
+            }
+        }
+        for e in &line.rotate {
+            oline.rotate_events.push(OfficialEvent {
+                start_time: e.start_time,
+                end_time: e.end_time,
+                start: e.end,
+                end: e.end,
+                ..Default::default()
+            });
+        }
+        for e in &line.alpha {
+            oline.disappear_events.push(OfficialEvent {
+                start_time: e.start_time,
+                end_time: e.end_time,
+                start: (e.end / 255.0).clamp(0.0, 1.0),
+                end: (e.end / 255.0).clamp(0.0, 1.0),
+                ..Default::default()
+            });
+        }
+        for n in &line.notes {
+            let kind = match n.kind {
+                2 => 3,
+                3 => 4,
+                4 => 2,
+                _ => 1,
+            };
+            let note = OfficialNote {
+                kind,
+                time: n.start_beat * 32.0,
+                hold_time: if n.kind == 2 { (n.end_beat - n.start_beat) * 32.0 } else { 0.0 },
+                position_x: (n.x_raw / 1024.0) / crate::runtime::OFFICIAL_NOTE_X_SCALE,
+                speed: n.speed,
+                floor_position: 0.0,
+                ..Default::default()
+            };
+            if n.above {
+                oline.notes_above.push(note);
+            } else {
+                oline.notes_below.push(note);
+            }
+        }
+        chart.judge_line_list.push(oline);
+    }
+    chart
+}
+
+/// RPE -> PEC text.
+fn rpe_to_pec_text(chart: &RpeChart) -> String {
+    let mut doc = PecDocument::default();
+    // PEC's runtime subtracts 0.15 s, so add it back to keep the same timing.
+    doc.offset_raw_ms = chart.meta.offset as f64 + 150.0;
+    doc.bpm_list = chart.bpm_list.iter().map(|b| (b.start_time.beats(), b.bpm)).collect();
+    doc.lines = chart
+        .judge_line_list
+        .iter()
+        .map(|line| {
+            let mut out = crate::pec::PecJudgeLine::default();
+            for layer in line.event_layers.iter().flatten() {
+                let conv = |list: &Option<Vec<RpeEvent>>, map: &dyn Fn(f64) -> f64| -> Vec<crate::pec::PecEvent> {
+                    list.as_ref()
+                        .map(|es| {
+                            es.iter()
+                                .map(|e| crate::pec::PecEvent {
+                                    start_time: e.start_time.beats(),
+                                    end_time: e.end_time.beats(),
+                                    end: map(e.end),
+                                    easing: if e.easing_type <= 0 { 1 } else { e.easing_type.clamp(1, 29) as u8 },
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let x = |v: f64| (v / (crate::runtime::RPE_WIDTH / 2.0) + 1.0) / 2.0 * 2048.0;
+                let y = |v: f64| (v / (crate::runtime::RPE_HEIGHT / 2.0) + 1.0) / 2.0 * 1400.0;
+                out.move_x.extend(conv(&layer.move_x_events, &x));
+                out.move_y.extend(conv(&layer.move_y_events, &y));
+                out.rotate.extend(conv(&layer.rotate_events, &|v| -v));
+                out.alpha.extend(conv(&layer.alpha_events, &|v| v));
+                if let Some(es) = &layer.speed_events {
+                    out.speed.extend(es.iter().map(|e| (e.start_time.beats(), e.end * crate::runtime::RPE_SPEED_RATIO * 5.85)));
+                }
+            }
+            if let Some(notes) = &line.notes {
+                for n in notes {
+                    out.notes.push(crate::pec::PecNote {
+                        kind: n.kind.clamp(1, 4),
+                        line: 0,
+                        start_beat: n.start_time.beats(),
+                        end_beat: n.end_time.beats(),
+                        x_raw: n.position_x / (crate::runtime::RPE_WIDTH / 2.0) * 1024.0,
+                        above: n.above == 1,
+                        fake: n.is_fake != 0,
+                        speed: n.speed,
+                        width: n.size,
+                    });
+                }
+            }
+            out
+        })
+        .collect();
+    crate::pec::write_pec(&doc)
+}
+
+/// Official -> PEC text.
+fn official_to_pec_text(chart: &OfficialChart) -> String {
+    let mut doc = PecDocument::default();
+    doc.offset_raw_ms = chart.offset * 1000.0 + 150.0;
+    doc.bpm_list = vec![(0.0, chart.judge_line_list.first().map(|l| l.bpm).unwrap_or(120.0))];
+    doc.lines = chart
+        .judge_line_list
+        .iter()
+        .map(|line| {
+            let mut out = crate::pec::PecJudgeLine::default();
+            for e in &line.move_events {
+                out.move_x.push(crate::pec::PecEvent { start_time: e.start_time / 32.0, end_time: e.end_time / 32.0, end: e.end * 2048.0, easing: 1 });
+                out.move_y.push(crate::pec::PecEvent { start_time: e.start_time / 32.0, end_time: e.end_time / 32.0, end: e.end2 * 1400.0, easing: 1 });
+            }
+            for e in &line.rotate_events {
+                out.rotate.push(crate::pec::PecEvent { start_time: e.start_time / 32.0, end_time: e.end_time / 32.0, end: e.end, easing: 1 });
+            }
+            for e in &line.disappear_events {
+                out.alpha.push(crate::pec::PecEvent { start_time: e.start_time / 32.0, end_time: e.end_time / 32.0, end: e.end * 255.0, easing: 1 });
+            }
+            for (above, notes) in [(true, &line.notes_above), (false, &line.notes_below)] {
+                for n in notes {
+                    let kind = match n.kind {
+                        3 => 2,
+                        4 => 3,
+                        2 => 4,
+                        _ => 1,
+                    };
+                    out.notes.push(crate::pec::PecNote {
+                        kind,
+                        line: 0,
+                        start_beat: n.time / 32.0,
+                        end_beat: (n.time + n.hold_time) / 32.0,
+                        x_raw: n.position_x * crate::runtime::OFFICIAL_NOTE_X_SCALE * 1024.0,
+                        above,
+                        fake: false,
+                        speed: n.speed,
+                        width: 1.0,
+                    });
+                }
+            }
+            out
+        })
+        .collect();
+    crate::pec::write_pec(&doc)
+}
+
+/// PEC -> RPE.
+///
+/// Coordinates: PEC note X is in editor coordinates (`x/1024`), while `cp/cm`
+/// use file coordinates (`x/2048*2-1`). The line speed is scaled so the RPE
+/// floor integral matches the PEC one (`(cv/5.85) / SPEED_RATIO`), and note
+/// speeds are kept raw. PEC's speed units are not verified against a sample
+/// (none exists in the workspace), so the conversion plan flags this.
+fn rpe_from_pec(pec: &PecDocument) -> RpeChart {
+    let mut chart = RpeChart::default();
+    chart.meta.offset = (pec.offset_seconds() * 1000.0).round() as i64;
+    chart.bpm_list = pec
+        .bpm_list
+        .iter()
+        .map(|(beat, bpm)| RpeBpmItem {
+            bpm: *bpm,
+            start_time: TripleValue::Number(*beat),
+            ..Default::default()
+        })
+        .collect();
+    if chart.bpm_list.is_empty() {
+        chart.bpm_list.push(RpeBpmItem {
+            bpm: 120.0,
+            start_time: TripleValue::Array(vec![json!(0), json!(0), json!(1)]),
+            ..Default::default()
+        });
+    }
+
+    let x_to_rpe = |x: f64| (x / 2048.0 * 2.0 - 1.0) * crate::runtime::RPE_WIDTH / 2.0;
+    let y_to_rpe = |y: f64| (y / 1400.0 * 2.0 - 1.0) * crate::runtime::RPE_HEIGHT / 2.0;
+    let events = |list: &[crate::pec::PecEvent], map: &dyn Fn(f64) -> f64| -> Vec<RpeEvent> {
+        list.iter()
+            .map(|e| RpeEvent {
+                start_time: TripleValue::Number(e.start_time),
+                end_time: TripleValue::Number(e.end_time),
+                start: map(e.end),
+                end: map(e.end),
+                easing_type: if e.easing == 0 { 1 } else { e.easing as i64 },
+                easing_left: 0.0,
+                easing_right: 1.0,
+                ..Default::default()
+            })
+            .collect()
+    };
+
+    for (li, line) in pec.lines.iter().enumerate() {
+        let mut rline = RpeJudgeLine {
+            name: format!("Line {}", li + 1),
+            texture: "line.png".into(),
+            anchor: RpeAnchor::new(0.5, 0.5),
+            bpmfactor: 1.0,
+            is_cover: 1,
+            notes: Some(Vec::new()),
+            event_layers: vec![Some(RpeEventLayer::default())],
+            ..Default::default()
+        };
+        let mut layer = RpeEventLayer::default();
+        if !line.move_x.is_empty() {
+            layer.move_x_events = Some(events(&line.move_x, &x_to_rpe));
+        }
+        if !line.move_y.is_empty() {
+            layer.move_y_events = Some(events(&line.move_y, &y_to_rpe));
+        }
+        if !line.rotate.is_empty() {
+            // The PEC file stores clockwise-positive angles; RPE stores the
+            // opposite sign (the snapshot negates rotate events).
+            layer.rotate_events = Some(events(&line.rotate, &|a| -a));
+        }
+        if !line.alpha.is_empty() {
+            layer.alpha_events = Some(events(&line.alpha, &|a| a));
+        }
+        if !line.speed.is_empty() {
+            layer.speed_events = Some(
+                line.speed
+                    .iter()
+                    .map(|(beat, value)| RpeSpeedEvent {
+                        start_time: TripleValue::Number(*beat),
+                        end_time: TripleValue::Number(*beat),
+                        start: (value / 5.85) / crate::runtime::RPE_SPEED_RATIO,
+                        end: (value / 5.85) / crate::runtime::RPE_SPEED_RATIO,
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+        }
+        rline.event_layers[0] = Some(layer);
+
+        let mut notes = Vec::new();
+        for n in &line.notes {
+            // PEC note X is in editor coordinates: centre 0, range -1024..1024.
+            let chart_x = n.x_raw / 1024.0;
+            notes.push(RpeNote {
+                kind: n.kind,
+                above: if n.above { 1 } else { 0 },
+                alpha: 255,
+                start_time: TripleValue::Number(n.start_beat),
+                end_time: TripleValue::Number(if n.kind == 2 { n.end_beat } else { n.start_beat }),
+                position_x: chart_x * crate::runtime::RPE_WIDTH / 2.0,
+                size: n.width,
+                speed: n.speed,
+                is_fake: if n.fake { 1 } else { 0 },
+                visible_time: 999999.0,
+                ..Default::default()
+            });
+        }
+        rline.notes = Some(notes);
+        chart.judge_line_list.push(rline);
+    }
+    chart
 }
 
 /// Format a float for compact JSON output without scientific notation.
@@ -462,5 +753,98 @@ mod tests {
         let plan = conversion_plan(&doc, ChartFormat::Phigros);
         assert!(!plan.unsupported.is_empty());
         assert_eq!(plan.target, ChartFormat::Phigros);
+    }
+}
+
+#[cfg(test)]
+mod conversion_tests {
+    use super::*;
+
+    fn pec_doc(text: &str) -> ChartDocument {
+        ChartDocument {
+            pec: Some(PecChart { lines: text.lines().map(str::to_string).collect() }),
+            format: ChartFormat::Pec,
+            ..Default::default()
+        }
+    }
+
+    const PEC: &str = "150\nbp 0 120\nn1 0 4 512 1 0 # 10 & 1\nn2 0 8 12 -512 0 1 # 10 & 1\ncp 0 0 1024 700\ncd 0 0 45\nca 0 0 255\n";
+
+    #[test]
+    fn pec_to_rpe_keeps_notes_and_positions() {
+        let doc = pec_doc(PEC);
+        let converted = convert(&doc, ChartFormat::Rpe).unwrap();
+        let chart = converted.rpe.as_ref().unwrap();
+        assert_eq!(chart.judge_line_list.len(), 1);
+        let notes = chart.judge_line_list[0].notes.as_ref().unwrap();
+        assert_eq!(notes.len(), 2);
+        // PEC note X is in editor coordinates: 512 -> 0.5 -> RPE 337.5.
+        assert!((notes[0].position_x - 337.5).abs() < 1e-6, "{}", notes[0].position_x);
+        assert!((notes[1].position_x + 337.5).abs() < 1e-6);
+        // Offset: 150 ms -> 0 s.
+        assert!((chart.meta.offset as f64 / 1000.0).abs() < 1e-9);
+        // The RPE body must serialise and reparse.
+        let body = chart_body_json(&converted).unwrap();
+        assert!(crate::parse::parse_rpe(&body).is_ok());
+    }
+
+    #[test]
+    fn pec_to_official_uses_ticks_and_normalised_x() {
+        let doc = pec_doc(PEC);
+        let converted = convert(&doc, ChartFormat::Phigros).unwrap();
+        let chart = converted.official.as_ref().unwrap();
+        let line = &chart.judge_line_list[0];
+        assert_eq!(line.notes_above.len(), 1);
+        assert_eq!(line.notes_below.len(), 1);
+        assert_eq!(line.notes_above[0].time, 4.0 * 32.0);
+        assert_eq!(line.notes_below[0].kind, 3); // PEC Hold -> Official Hold
+        assert!((line.notes_above[0].position_x - 0.5 / crate::runtime::OFFICIAL_NOTE_X_SCALE).abs() < 1e-9);
+        let body = chart_body_json(&converted).unwrap();
+        assert!(crate::parse::parse_official(&body).is_ok());
+    }
+
+    #[test]
+    fn rpe_to_pec_text_reparses() {
+        let mut doc = ChartDocument::new_rpe();
+        let chart = doc.rpe.as_mut().unwrap();
+        chart.judge_line_list[0].notes = Some(vec![RpeNote {
+            kind: 1,
+            above: 1,
+            start_time: TripleValue::Number(4.0),
+            end_time: TripleValue::Number(4.0),
+            position_x: 675.0,
+            speed: 10.0,
+            size: 1.0,
+            ..Default::default()
+        }]);
+        let converted = convert(&doc, ChartFormat::Pec).unwrap();
+        let text = converted.pec.as_ref().unwrap().lines.join("\n");
+        let parsed = crate::pec::parse_pec(&text).unwrap();
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.lines[0].notes.len(), 1);
+        // 675 -> editor coordinate 1024 (right edge) -> file coordinate 2048.
+        assert!((parsed.lines[0].notes[0].x_raw - 1024.0).abs() < 1e-6, "{}", parsed.lines[0].notes[0].x_raw);
+        assert!((parsed.lines[0].notes[0].start_beat - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn official_to_pec_text_reparses() {
+        let mut doc = ChartDocument::new_official();
+        let chart = doc.official.as_mut().unwrap();
+        chart.judge_line_list[0].bpm = 150.0;
+        chart.judge_line_list[0].notes_above.push(OfficialNote {
+            kind: 1,
+            time: 64.0,
+            hold_time: 0.0,
+            position_x: 0.0,
+            speed: 1.0,
+            floor_position: 0.0,
+            ..Default::default()
+        });
+        let converted = convert(&doc, ChartFormat::Pec).unwrap();
+        let text = converted.pec.as_ref().unwrap().lines.join("\n");
+        let parsed = crate::pec::parse_pec(&text).unwrap();
+        assert_eq!(parsed.bpm_list.first().unwrap().1, 150.0);
+        assert!((parsed.lines[0].notes[0].start_beat - 2.0).abs() < 1e-9);
     }
 }

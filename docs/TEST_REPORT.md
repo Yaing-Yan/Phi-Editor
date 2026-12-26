@@ -32,9 +32,23 @@ swift test（Linux，Swift 6.4.4）
 
 覆盖：TempoMap、SnapGrid、TimelineViewport、BeatTriple、JudgeEngine、ScoreState、AutoPlay、ImmersiveRecorder（A01–A15）、ChartSession 经 C ABI 的往返与撤销/重做、保存/重开、格式转换计划、检查。
 
-### iOS 构建
+### iOS 构建（GitHub Actions，macos-15）
 
-**未执行。** 本机没有 iOS SDK；`aarch64-apple-ios` 的 `libphi_core.a` 已成功产出（28 MB），但应用未编译。
+```text
+Build unsigned IPA — success（run 51943426703）
+  Rust core tests (Linux): success
+  Swift logic tests (Linux): success
+  Build Phi-Editor-unsigned.ipa: success
+    note: minimum iOS: 17.0
+    note: bundled dylibs: 0
+    OK: Phi-Editor-unsigned.ipa is a valid unsigned device IPA
+```
+
+产物在本机重新校验通过：`Payload/PhiEditor.app`，`PhiEditor` 为 arm64 Mach-O（5.27 MB），
+`Info.plist` 含 `CFBundleIdentifier=com.phieditor.app`、横屏方向、`MinimumOSVersion=17.0`，
+含 `Assets.car` 与 iPad 图标（76×76@2x）。
+
+**未执行**：真机或模拟器运行、视觉帧对比、性能测量。
 
 ## 未执行
 

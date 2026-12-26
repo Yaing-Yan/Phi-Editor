@@ -41,7 +41,7 @@
 | 资源包 info.yml 与必需资源 | 资源包 | - | IMPLEMENTED | N/A | NOT_STARTED | NOT_STARTED | IMPLEMENTED | UNVERIFIED | **UNVERIFIED** |
 | ChartInfo 默认值 | info.yml | - | IMPLEMENTED | IMPLEMENTED | N/A | N/A | IMPLEMENTED | VERIFIED | **VERIFIED** |
 | 未知字段保留 | 全部 | - | IMPLEMENTED | N/A | N/A | N/A | IMPLEMENTED | VERIFIED | **VERIFIED** |
-| 格式转换（RPE↔Official） | - | - | PARTIAL | PARTIAL | N/A | N/A | PARTIAL | UNVERIFIED | **UNVERIFIED** |
+| 格式转换（RPE↔Official / PEC↔RPE、Official） | - | - | PARTIAL | PARTIAL | N/A | N/A | PARTIAL | UNVERIFIED | **PARTIAL** |
 | 谱面检查 | - | - | IMPLEMENTED | N/A | N/A | N/A | N/A | VERIFIED | **VERIFIED** |
 | 编辑器工作区（预览/属性/时间轴） | - | - | N/A | IMPLEMENTED | UNVERIFIED | UNVERIFIED | N/A | N/A | **UNVERIFIED** |
 | 实时渲染（Metal） | - | - | N/A | N/A | UNVERIFIED | UNVERIFIED | N/A | N/A | **UNVERIFIED** |

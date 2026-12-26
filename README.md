@@ -14,8 +14,8 @@
 |---|---|---|
 | Rust 谱面核心（解析 / 求值 / 快照 / 编辑 / C ABI） | 已实现 | `cargo test` 65 项通过；18 个真实谱面包回归通过（导入→求值→序列化→重解析一致；单对象修改不影响其余内容） |
 | Swift 逻辑层（会话、时间轴、判定、沉浸录入） | 已实现 | `swift test` 31 项在 Linux 上通过（含通过 C ABI 的往返） |
-| iPadOS 应用（SwiftUI + Metal + AVFoundation） | 已编写，**未在真机或模拟器运行** | 源码完整；未能在本机编译（需要 iOS SDK） |
-| 未签名 IPA | 由 GitHub Actions 构建 | 工作流已写好，**尚未在 CI 上跑过** |
+| iPadOS 应用（SwiftUI + Metal + AVFoundation） | 已编写并通过 Xcode 26 编译 | CI 构建成功（`Build the app`），**未在真机或模拟器运行** |
+| 未签名 IPA | 由 GitHub Actions 构建 | **已验证**：run 51943426703 产出 `Phi-Editor-unsigned.ipa`（arm64、iOS 17.0、含图标），本机二次校验通过 |
 
 未验证的内容一律在 [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) 与 [PROGRESS.md](PROGRESS.md) 中列出。
 

@@ -779,7 +779,7 @@
       "status": "VERIFIED"
     },
     {
-      "feature": "格式转换（RPE↔Official）",
+      "feature": "格式转换（RPE↔Official / PEC↔RPE、Official）",
       "format": "-",
       "version": "-",
       "source_document": "-",
@@ -796,8 +796,8 @@
       "gameplay": "N/A",
       "export": "PARTIAL",
       "roundtrip": "UNVERIFIED",
-      "test": "conversion_plan_reports_unsupported",
-      "status": "UNVERIFIED"
+      "test": "conversion_tests（4 项）",
+      "status": "PARTIAL"
     },
     {
       "feature": "谱面检查",

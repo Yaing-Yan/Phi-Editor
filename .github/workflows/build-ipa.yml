@@ -96,6 +96,10 @@ jobs:
           set -o pipefail
           Scripts/build-core.sh ios 2>&1 | tee core-ios.log
           ls -l Core/lib/ios/libphi_core.a
+      - name: Compile the Metal effect shaders
+        # The ten built-in shaders are only compiled at runtime by the app, so
+        # compile them here to catch syntax errors before shipping.
+        run: xcrun -sdk iphoneos metal -c App/Resources/Effects.metal -o build/Effects.air
       - name: Generate the Xcode project
         run: xcodegen generate
       - name: Build the app (unsigned, arm64, Release)

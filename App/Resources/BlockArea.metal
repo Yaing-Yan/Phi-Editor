@@ -105,7 +105,7 @@ fragment float4 block_fragment(
     float edge = 0.0;
     float glow = 0.0;
     float disabled = 0.0;
-    float readyMask = 0.0;
+    float readyCoverage = 0.0;
     bool activeNormal = false;
     bool activeSubtract = false;
     bool disabledNormal = false;
@@ -146,6 +146,7 @@ fragment float4 block_fragment(
         } else {
             if (isReady) {
                 if (invert) { readySubtract = !readySubtract; } else { readyNormal = true; }
+                readyCoverage = max(readyCoverage, inside * z.params.w);
             }
             if (invert) { disabledSubtract = !disabledSubtract; } else { disabledNormal = true; }
             disabled = max(disabled, inside * z.params.w);
@@ -248,10 +249,10 @@ fragment float4 block_fragment(
         outAlpha = max(outAlpha, outA);
     }
 
-    if (readyOn) {
+    if (readyOn && readyCoverage > 0.0001) {
         float shine = (sin(u.time * 37.9) * 0.5 + 1.0) * 0.12;
-        result += float3(shine);
-        outAlpha = max(outAlpha, 1.0);
+        result += float3(shine * readyCoverage);
+        outAlpha = max(outAlpha, readyCoverage);
     }
 
     if (outAlpha <= 0.0001) {

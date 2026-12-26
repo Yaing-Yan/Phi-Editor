@@ -31,6 +31,7 @@
 - [x] 时间轴：波形轨道、音符/事件拖动（按住拖动、吸附、预览、单次撤销事务）
 - [x] 预览区：拖动音符改变 X
 - [x] 核心：incline/skew 快照、PEC timeline、直接打开 JSON/PEC 文件、批量编辑
+- [x] 视频背景：AVPlayerLayer 图层、与谱面时钟同步、alpha/dim/scale（未在真机验证）
 
 ## 下一步
 

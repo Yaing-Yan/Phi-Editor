@@ -78,6 +78,10 @@ final class AppModel: ObservableObject {
     let audio = AudioEngine()
     /// Rotating backups next to the projects.
     let backups: BackupStore
+    /// Background video (extra.json videos[]).
+    let video = VideoBackground()
+    @Published var videoActive = false
+    private var videoCancellable: AnyCancellable?
     let renderer: ChartRenderer?
 
     @Published var summary: ChartSummary?
@@ -145,6 +149,26 @@ final class AppModel: ObservableObject {
         let root = documents.appendingPathComponent("PhiEditor", isDirectory: true)
         backups = BackupStore(root: root.appendingPathComponent("Backups", isDirectory: true))
         renderer = MTLCreateSystemDefaultDevice().flatMap { ChartRenderer(device: $0) }
+        // Forward the video layer's changes so the SwiftUI tree redraws.
+        videoCancellable = video.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
+
+    /// Load/sync the active background video from the snapshot.
+    private func syncVideo(_ snap: Snapshot, time: Double) {
+        guard let active = snap.videos.first(where: { $0.active }) else {
+            if video.currentPath != nil { video.unload() }
+            if videoActive { videoActive = false }
+            return
+        }
+        if video.currentPath != active.path, let data = try? session.readEntry(name: active.path) {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(active.path)
+            try? data.write(to: tmp)
+            video.load(path: active.path, url: tmp)
+        }
+        video.sync(scale: active.scale, alpha: active.alpha, dim: active.dim, start: active.start, time: time, playing: playing)
+        if !videoActive { videoActive = true }
     }
 
     // MARK: - Autosave / backup
@@ -284,6 +308,8 @@ final class AppModel: ObservableObject {
 
     func close() {
         pause()
+        video.unload()
+        videoActive = false
         session.close()
         summary = nil
         snapshot = nil
@@ -341,6 +367,7 @@ final class AppModel: ObservableObject {
                 snapshot = snap
                 renderer?.snapshot = snap
                 snapshotTime = time
+                syncVideo(snap, time: time)
             }
         } catch {
             // A transient decode failure must not break playback; keep the last frame.

@@ -27,6 +27,11 @@ struct ImmersiveView: View {
         GeometryReader { proxy in
             ZStack {
                 Color.black.ignoresSafeArea()
+                if model.videoActive, let player = model.video.player {
+                    VideoLayerView(player: player, gravity: model.video.scale, alpha: model.video.alpha, dim: model.video.dim)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
                 if let renderer = model.renderer {
                     ChartMetalView(renderer: renderer, snapshot: model.snapshot, aspect: model.aspect)
                         .ignoresSafeArea()

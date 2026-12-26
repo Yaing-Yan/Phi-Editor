@@ -142,6 +142,11 @@ struct EditorView: View {
     private var previewPane: some View {
         GeometryReader { proxy in
             ZStack {
+                if model.videoActive, let player = model.video.player {
+                    VideoLayerView(player: player, gravity: model.video.scale, alpha: model.video.alpha, dim: model.video.dim)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
                 if let renderer = model.renderer {
                     ChartMetalView(renderer: renderer, snapshot: model.snapshot, aspect: model.aspect)
                         .gesture(

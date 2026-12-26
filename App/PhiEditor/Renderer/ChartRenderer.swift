@@ -386,8 +386,11 @@ struct ChartMetalView: UIViewRepresentable {
         view.isPaused = false
         view.enableSetNeedsDisplay = false
         view.delegate = renderer
-        view.backgroundColor = .black
-        view.isOpaque = true
+        // Transparent: the background image (drawn by the renderer) and the
+        // video layer underneath show through the cleared pixels.
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         return view
     }
 

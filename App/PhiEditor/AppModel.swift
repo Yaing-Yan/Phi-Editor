@@ -12,11 +12,34 @@ struct NoteRef: Equatable, Hashable {
 
 struct SelectionRef: Equatable {
     var line: Int? = nil
-    var note: NoteRef? = nil
+    /// All selected notes. `note` exposes the primary one.
+    var notes: Set<NoteRef> = []
     var block: Int? = nil
     var effect: Int? = nil
 
-    var isEmpty: Bool { line == nil && note == nil && block == nil && effect == nil }
+    init(line: Int? = nil, note: NoteRef? = nil, block: Int? = nil, effect: Int? = nil) {
+        self.line = line
+        self.notes = note.map { [$0] } ?? []
+        self.block = block
+        self.effect = effect
+    }
+
+    var note: NoteRef? {
+        get { notes.first }
+        set { notes = newValue.map { [$0] } ?? [] }
+    }
+
+    var isEmpty: Bool { line == nil && notes.isEmpty && block == nil && effect == nil }
+
+    /// Add or remove one note (multi-select tap).
+    mutating func toggle(_ note: NoteRef) {
+        if notes.contains(note) {
+            notes.remove(note)
+        } else {
+            notes.insert(note)
+        }
+        line = note.line
+    }
 }
 
 /// The editor's transient state. Never part of the chart data.
@@ -82,7 +105,7 @@ final class AppModel: ObservableObject {
     let video = VideoBackground()
     @Published var videoActive = false
     /// Note copied with ⌘C, pasted at the playhead.
-    @Published var clipboard: ClipboardNote?
+    @Published var clipboard: [ClipboardNote]?
     private var videoCancellable: AnyCancellable?
     let renderer: ChartRenderer?
 
@@ -379,6 +402,7 @@ final class AppModel: ObservableObject {
                 let snap = try PhiCore.decode(Snapshot.self, from: raw)
                 snapshot = snap
                 renderer?.snapshot = snap
+                renderer?.selection = selection
                 snapshotTime = time
                 syncVideo(snap, time: time)
             }
@@ -502,9 +526,16 @@ final class AppModel: ObservableObject {
 
     func deleteSelection() {
         guard !selection.isEmpty else { return }
-        if let note = selection.note {
-            edit(["cmd": "delete_note", "line": note.line, "index": note.index])
-            selection.note = nil
+        if !selection.notes.isEmpty {
+            // Delete from the highest index down so earlier indices stay valid.
+            let ordered = selection.notes.sorted { lhs, rhs in
+                lhs.line == rhs.line ? lhs.index > rhs.index : lhs.line > rhs.line
+            }
+            let ops = ordered.map { note -> [String: Any] in
+                ["cmd": "delete_note", "line": note.line, "index": note.index]
+            }
+            editBatch(ops)
+            selection = SelectionRef()
         } else if let line = selection.line {
             edit(["cmd": "delete_line", "index": line])
             selection = SelectionRef()
@@ -517,6 +548,7 @@ final class AppModel: ObservableObject {
     // MARK: - Clipboard
 
     struct ClipboardNote {
+        var line: Int
         var kind: Int
         var beat: Double
         var endBeat: Double
@@ -529,52 +561,67 @@ final class AppModel: ObservableObject {
     }
 
     func copySelection() {
-        guard let ref = selection.note, let fields = try? session.note(line: ref.line, index: ref.index) else {
+        guard !selection.notes.isEmpty else {
             toast = "先选择一个音符"
             return
         }
-        clipboard = ClipboardNote(
-            kind: fields.kind,
-            beat: fields.startBeat,
-            endBeat: fields.endBeat,
-            x: fields.positionX,
-            above: fields.above,
-            speed: fields.speed,
-            size: fields.size,
-            alpha: fields.alpha,
-            fake: fields.fake
-        )
-        toast = "已复制音符"
+        var list: [ClipboardNote] = []
+        for ref in selection.notes {
+            guard let fields = try? session.note(line: ref.line, index: ref.index) else { continue }
+            list.append(ClipboardNote(
+                line: ref.line,
+                kind: fields.kind,
+                beat: fields.startBeat,
+                endBeat: fields.endBeat,
+                x: fields.positionX,
+                above: fields.above,
+                speed: fields.speed,
+                size: fields.size,
+                alpha: fields.alpha,
+                fake: fields.fake
+            ))
+        }
+        guard !list.isEmpty else {
+            toast = "先选择一个音符"
+            return
+        }
+        clipboard = list.sorted { $0.beat < $1.beat }
+        toast = "已复制 \(list.count) 个音符"
     }
 
     func paste() {
-        guard let clip = clipboard else {
+        guard let list = clipboard, let first = list.first else {
             toast = "剪贴板为空"
             return
         }
         let map = TempoMap(pairs: summary?.bpm ?? [[0, 120]])
         let target = map.beat(forSeconds: time)
-        let delta = target - clip.beat
-        let line = selection.line ?? 0
+        let delta = target - first.beat
+        let line = selection.line ?? first.line
         // RPE: 1 Tap / 2 Hold / 3 Flick / 4 Drag.
         // Official: 1 Tap / 2 Drag / 3 Hold / 4 Flick.
         let officialNames = [1: "tap", 2: "drag", 3: "hold", 4: "flick"]
         let rpeNames = [1: "tap", 2: "hold", 3: "flick", 4: "drag"]
-        let kindName = (summary?.format == "phigros" ? officialNames[clip.kind] : rpeNames[clip.kind]) ?? "tap"
-        editBatch([[
-            "cmd": "add_note",
-            "line": line,
-            "kind": kindName,
-            "beat": clip.beat + delta,
-            "endBeat": clip.endBeat + delta,
-            "x": clip.x,
-            "above": clip.above,
-            "fake": clip.fake,
-            "speed": clip.speed,
-            "size": clip.size,
-            "alpha": clip.alpha,
-        ]])
-        toast = "已粘贴到第 \(String(format: "%.2f", target)) 拍"
+        let names = summary?.format == "phigros" ? officialNames : rpeNames
+        var ops: [[String: Any]] = []
+        for clip in list {
+            let kindName = names[clip.kind] ?? "tap"
+            ops.append([
+                "cmd": "add_note",
+                "line": line,
+                "kind": kindName,
+                "beat": clip.beat + delta,
+                "endBeat": clip.endBeat + delta,
+                "x": clip.x,
+                "above": clip.above,
+                "fake": clip.fake,
+                "speed": clip.speed,
+                "size": clip.size,
+                "alpha": clip.alpha,
+            ])
+        }
+        editBatch(ops)
+        toast = "已粘贴 \(ops.count) 个音符到第 \(String(format: "%.2f", target)) 拍"
     }
 
     func duplicateSelection() {

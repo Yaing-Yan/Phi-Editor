@@ -340,7 +340,7 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
                 Float(note.alpha)
             )
             var color = tint
-            if let selection, selection.note?.line == note.line, selection.note?.index == note.index {
+            if let selection, selection.notes.contains(NoteRef(line: note.line, index: note.index)) {
                 color = SIMD4<Float>(0.25, 0.85, 0.95, Float(note.alpha))
             }
             let textureName = "note." + note.kind

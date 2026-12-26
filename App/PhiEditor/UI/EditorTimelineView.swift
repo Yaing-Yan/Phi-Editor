@@ -10,6 +10,8 @@ struct EditorTimelineView: View {
     @State private var scrollAnchor: Double?
     @State private var lastMagnification: CGFloat = 1
     @State private var drag: DragState?
+    /// Tapping notes adds/removes them instead of replacing the selection.
+    @State private var multiSelect = false
 
     private let rulerHeight: CGFloat = 24
     private let waveHeight: CGFloat = 26
@@ -57,6 +59,18 @@ struct EditorTimelineView: View {
                             handleDragEnded(value, size: proxy.size)
                         }
                 )
+                .overlay(alignment: .topTrailing) {
+                    Button {
+                        multiSelect.toggle()
+                    } label: {
+                        Image(systemName: multiSelect ? "checkmark.circle.fill" : "circle.dashed")
+                            .font(.system(size: 12))
+                            .foregroundStyle(multiSelect ? Design.accent : Design.textFaint)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 6)
+                }
                 .simultaneousGesture(
                     MagnifyGesture()
                         .onChanged { value in
@@ -213,7 +227,12 @@ struct EditorTimelineView: View {
             }
         }
         if let best {
-            model.selection = SelectionRef(line: best.note.line, note: NoteRef(line: best.note.line, index: best.note.index))
+            let ref = NoteRef(line: best.note.line, index: best.note.index)
+            if multiSelect {
+                model.selection.toggle(ref)
+            } else {
+                model.selection = SelectionRef(line: best.note.line, note: ref)
+            }
             model.settings.inspectorTab = .note
             model.seek(best.note.time)
         }
@@ -280,7 +299,7 @@ struct EditorTimelineView: View {
                 let end = (note.kind == 2 ? note.endTime : note.time) + dragged
                 let x = viewport.x(forSeconds: start)
                 let w = max(3, viewport.x(forSeconds: end) - x)
-                let isSelected = model.selection.note == NoteRef(line: note.line, index: note.index)
+                let isSelected = model.selection.notes.contains(NoteRef(line: note.line, index: note.index))
                 let color = isSelected ? Design.accent : Design.noteColor(kindName(note.kind))
                 let rect = CGRect(x: x, y: noteY + 3, width: w, height: rowHeight - 6)
                 context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color.opacity(note.fake ? 0.4 : 0.9)))

@@ -123,6 +123,37 @@ fn with_session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
     f(s)
 }
 
+/// Load a ZIP package or a bare chart body (JSON or PEC).
+fn load_document(bytes: &[u8]) -> Result<(ChartDocument, Vec<String>)> {
+    if bytes.starts_with(b"PK") {
+        let pkg = parse_package(bytes)?;
+        return Ok((pkg.document, pkg.diagnostics));
+    }
+    let text = std::str::from_utf8(bytes).context("chart file is not UTF-8 text")?;
+    let format = crate::parse::detect_format(text, &None);
+    let doc = match format {
+        ChartFormat::Rpe => ChartDocument {
+            rpe: Some(crate::parse::parse_rpe(text)?),
+            format,
+            ..Default::default()
+        },
+        ChartFormat::Phigros => ChartDocument {
+            official: Some(crate::parse::parse_official(text)?),
+            format,
+            ..Default::default()
+        },
+        ChartFormat::Pec => {
+            crate::pec::parse_pec(text)?;
+            ChartDocument {
+                pec: Some(PecChart { lines: text.lines().map(str::to_string).collect() }),
+                format,
+                ..Default::default()
+            }
+        }
+    };
+    Ok((doc, vec!["opened a bare chart file (no package metadata)".to_string()]))
+}
+
 /// Summary returned after opening or creating a chart.
 fn summary(doc: &ChartDocument) -> Value {
     let bpm: Vec<(f64, f64)> = doc.bpm_list();
@@ -181,10 +212,9 @@ fn handle(cmd: &str, args: &Value) -> Result<Value> {
         "open" => {
             let path = args.get("path").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("missing path"))?;
             let bytes = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
-            let pkg = parse_package(&bytes).with_context(|| format!("cannot parse {path}"))?;
-            let s = summary(&pkg.document);
-            let diagnostics = pkg.diagnostics.clone();
-            let mut sess = Session::new(pkg.document);
+            let (doc, diagnostics) = load_document(&bytes).with_context(|| format!("cannot parse {path}"))?;
+            let s = summary(&doc);
+            let mut sess = Session::new(doc);
             sess.path = Some(PathBuf::from(path));
             *session().lock().map_err(|_| anyhow!("lock"))? = Some(sess);
             Ok(json!({"ok": true, "summary": s, "diagnostics": diagnostics}))
@@ -215,6 +245,15 @@ fn handle(cmd: &str, args: &Value) -> Result<Value> {
             with_session(|s| {
                 s.push_undo()?;
                 apply_edit(&mut s.doc, &op)?;
+                Ok(json!({"ok": true, "summary": summary(&s.doc), "dirty": true}))
+            })
+        }
+
+        "edit_batch" => {
+            let ops = args.get("ops").cloned().unwrap_or(Value::Null);
+            with_session(|s| {
+                s.push_undo()?;
+                crate::edit::apply_batch(&mut s.doc, &ops)?;
                 Ok(json!({"ok": true, "summary": summary(&s.doc), "dirty": true}))
             })
         }
@@ -633,7 +672,45 @@ fn handle(cmd: &str, args: &Value) -> Result<Value> {
                         }
                     }
                 }
-                ChartFormat::Pec => {}
+                ChartFormat::Pec => {
+                    // PEC is text, but the timeline still needs notes/events.
+                    if let Some(p) = &s.doc.pec {
+                        if let Ok(pec) = crate::pec::parse_pec(&p.lines.join("\n")) {
+                            for (li, line) in pec.lines.iter().enumerate() {
+                                for (ni, n) in line.notes.iter().enumerate() {
+                                    notes.push(json!({
+                                        "line": li, "index": ni, "kind": n.kind,
+                                        "time": n.start_beat, "endTime": n.end_beat,
+                                        "beat": n.start_beat, "endBeat": n.end_beat,
+                                        "x": n.x_raw / 1024.0,
+                                        "above": n.above, "fake": n.fake,
+                                    }));
+                                }
+                                for (kind, list) in [
+                                    ("moveX", &line.move_x),
+                                    ("moveY", &line.move_y),
+                                    ("rotate", &line.rotate),
+                                    ("alpha", &line.alpha),
+                                ] {
+                                    for (ei, e) in list.iter().enumerate() {
+                                        events.push(json!({
+                                            "line": li, "layer": 0, "kind": kind, "index": ei,
+                                            "startBeat": e.start_time, "endBeat": e.end_time,
+                                            "start": e.end, "end": e.end, "easingType": e.easing,
+                                        }));
+                                    }
+                                }
+                                for (ei, (beat, value)) in line.speed.iter().enumerate() {
+                                    events.push(json!({
+                                        "line": li, "layer": 0, "kind": "speed", "index": ei,
+                                        "startBeat": beat, "endBeat": beat,
+                                        "start": value, "end": value, "easingType": 1,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Ok(json!({"ok": true, "notes": notes, "events": events, "blocks": blocks}))
         }),
@@ -768,6 +845,38 @@ mod tests {
 
         let v = call("edit", json!({"op":{"cmd":"set_note","line":99,"index":0,"field":"positionX","value":1}}));
         assert_eq!(v["ok"], false);
+    }
+
+    #[test]
+    fn edit_batch_is_one_undo_step() {
+        let _guard = test_lock();
+        call("new", json!({"format":"rpe"}));
+        let v = call(
+            "edit_batch",
+            json!({"ops":[
+                {"cmd":"add_note","line":0,"kind":"hold","beat":1.0,"endBeat":3.0,"x":0.0},
+                {"cmd":"set_note","line":0,"index":0,"field":"positionX","value":42.0}
+            ]}),
+        );
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["summary"]["notes"], 1);
+        let v = call("undo", json!({}));
+        assert_eq!(v["undone"], true);
+        assert_eq!(v["summary"]["notes"], 0, "one batch must be one undo step");
+    }
+
+    #[test]
+    fn pec_timeline_exposes_notes() {
+        let _guard = test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pec.pec");
+        std::fs::write(&path, "150\nbp 0 120\nn1 0 4 512 1 0\ncp 0 0 1024 700\n").unwrap();
+        let v = call("open", json!({"path": path.to_string_lossy()}));
+        assert_eq!(v["ok"], true, "{v}");
+        let v = call("timeline", json!({}));
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["notes"].as_array().unwrap().len(), 1);
+        assert_eq!(v["events"].as_array().unwrap().len(), 2);
     }
 
     #[test]

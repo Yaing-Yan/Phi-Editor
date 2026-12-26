@@ -12,6 +12,8 @@ struct EditorView: View {
     @State private var exportDocument: PackageDocument?
     @State private var exportName = "chart.pez"
     @State private var showSettings = false
+    @State private var dragNote: NoteRef?
+    @State private var ghostPoint: CGPoint?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -143,10 +145,37 @@ struct EditorView: View {
                 if let renderer = model.renderer {
                     ChartMetalView(renderer: renderer, snapshot: model.snapshot, aspect: model.aspect)
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            DragGesture(minimumDistance: 2)
+                                .onChanged { value in
+                                    // Grabbing a note starts a horizontal move.
+                                    if dragNote == nil {
+                                        let hit = model.hitTest(value.startLocation, in: proxy.size)
+                                        if let note = hit.note {
+                                            dragNote = note
+                                            model.selection = hit
+                                        }
+                                    }
+                                    if dragNote != nil { ghostPoint = value.location }
+                                }
                                 .onEnded { value in
-                                    let selection = model.hitTest(value.location, in: proxy.size)
-                                    model.selection = selection
+                                    defer {
+                                        dragNote = nil
+                                        ghostPoint = nil
+                                    }
+                                    guard let note = dragNote else {
+                                        model.selection = model.hitTest(value.location, in: proxy.size)
+                                        return
+                                    }
+                                    let chart = model.chartPoint(value.location, in: proxy.size)
+                                    // RPE positionX is in -675..675; Official is in 1/0.1125 units.
+                                    let scale = model.summary?.format == "phigros" ? 1.0 / 0.1125 : 675.0
+                                    model.edit([
+                                        "cmd": "set_note",
+                                        "line": note.line,
+                                        "index": note.index,
+                                        "field": "positionX",
+                                        "value": Double(chart.x) * scale,
+                                    ])
                                 }
                         )
                 } else {
@@ -198,6 +227,10 @@ struct EditorView: View {
                     Text(line.text).font(.system(size: 16, weight: .semibold)).foregroundColor(Color.white.opacity(line.alpha)),
                     at: point
                 )
+            }
+            if let ghost = ghostPoint {
+                let rect = CGRect(x: ghost.x - 22, y: ghost.y - 14, width: 44, height: 28)
+                context.stroke(Path(roundedRect: rect, cornerRadius: 6), with: .color(Design.warn), lineWidth: 2)
             }
             if let note = model.selection.note,
                let selected = snap.notes.first(where: { $0.line == note.line && $0.index == note.index }) {

@@ -79,6 +79,13 @@ public final class ChartSession {
         return try applySummary(response)
     }
 
+    /// Apply several edit commands as a single undo transaction.
+    @discardableResult
+    public func editBatch(_ ops: [[String: Any]]) throws -> ChartSummary {
+        let response = try PhiCore.call("edit_batch", ["ops": ops])
+        return try applySummary(response)
+    }
+
     /// Undo one step. Returns false when there is nothing to undo.
     @discardableResult
     public func undo() throws -> Bool {

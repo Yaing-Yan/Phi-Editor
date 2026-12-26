@@ -419,6 +419,21 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Apply several commands as one undo step (one drag = one undo).
+    func editBatch(_ ops: [[String: Any]]) {
+        guard !ops.isEmpty else { return }
+        do {
+            let summary = try session.editBatch(ops)
+            apply(summary)
+            refreshTimeline()
+            refreshSnapshot(force: true)
+            canUndo = true
+            canRedo = false
+        } catch {
+            toast = error.localizedDescription
+        }
+    }
+
     func undo() {
         do {
             if try session.undo() {

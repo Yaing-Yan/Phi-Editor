@@ -131,24 +131,27 @@ struct EditorTimelineView: View {
         case let .note(ref, startBeat, endBeat, isHold):
             let newStart = max(0, startBeat + state.deltaBeats)
             let newEnd = max(newStart, endBeat + state.deltaBeats)
-            model.edit([
+            var ops: [[String: Any]] = [[
                 "cmd": "set_note", "line": ref.line, "index": ref.index,
                 "field": "startTime", "value": newStart,
-            ])
+            ]]
             if isHold {
-                model.edit([
+                ops.append([
                     "cmd": "set_note", "line": ref.line, "index": ref.index,
                     "field": "endTime", "value": newEnd,
                 ])
             }
+            model.editBatch(ops)
         case let .event(line, layer, kind, index, startBeat, endBeat):
-            model.edit([
-                "cmd": "set_event", "line": line, "layer": layer, "kind": kind, "index": index,
-                "field": "startTime", "value": max(0, startBeat + state.deltaBeats),
-            ])
-            model.edit([
-                "cmd": "set_event", "line": line, "layer": layer, "kind": kind, "index": index,
-                "field": "endTime", "value": max(0, endBeat + state.deltaBeats),
+            model.editBatch([
+                [
+                    "cmd": "set_event", "line": line, "layer": layer, "kind": kind, "index": index,
+                    "field": "startTime", "value": max(0, startBeat + state.deltaBeats),
+                ],
+                [
+                    "cmd": "set_event", "line": line, "layer": layer, "kind": kind, "index": index,
+                    "field": "endTime", "value": max(0, endBeat + state.deltaBeats),
+                ],
             ])
         }
     }

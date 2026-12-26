@@ -13,6 +13,16 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Apply several commands as one undo transaction (the caller pushes a single
+/// undo snapshot around this).
+pub fn apply_batch(doc: &mut ChartDocument, ops: &Value) -> Result<()> {
+    let list = ops.as_array().ok_or_else(|| anyhow!("ops must be an array"))?;
+    for op in list {
+        apply_edit(doc, op)?;
+    }
+    Ok(())
+}
+
 /// Apply one edit command to a document.
 pub fn apply_edit(doc: &mut ChartDocument, op: &Value) -> Result<()> {
     let cmd = op.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
@@ -850,6 +860,22 @@ mod tests {
         let chart = doc.rpe.as_ref().unwrap();
         assert_eq!(chart.judge_line_list[0].event_layers[0].as_ref().unwrap().move_x_events.as_ref().unwrap()[0].easing_type, 4);
         assert_eq!(chart.bpm_list.len(), 2);
+    }
+
+    #[test]
+    fn batch_applies_in_order() {
+        let mut doc = ChartDocument::new_rpe();
+        apply_batch(
+            &mut doc,
+            &json!([
+                {"cmd":"add_note","line":0,"kind":"hold","beat":1.0,"endBeat":3.0,"x":0.0},
+                {"cmd":"set_note","line":0,"index":0,"field":"positionX","value":50.0}
+            ]),
+        )
+        .unwrap();
+        let notes = doc.rpe.as_ref().unwrap().judge_line_list[0].notes.as_ref().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].position_x, 50.0);
     }
 
     #[test]

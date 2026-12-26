@@ -220,6 +220,32 @@ fn ext_scale(ext: &Option<RpeExtendedEvents>, which: bool, bpm: &BpmList, t: f64
     }
 }
 
+/// Incline angle in degrees at `t` (default 0). The reference reads the
+/// covering event and holds the nearest value otherwise.
+fn ext_incline(ext: &Option<RpeExtendedEvents>, bpm: &BpmList, t: f64) -> f64 {
+    let Some(ext) = ext else { return 0.0 };
+    let Some(events) = ext.incline_events.as_ref() else { return 0.0 };
+    if events.is_empty() {
+        return 0.0;
+    }
+    let mut value = 0.0;
+    for e in events {
+        let st = bpm.time_beats(e.start_time.beats());
+        let en = bpm.time_beats(e.end_time.beats());
+        if t < st {
+            break;
+        }
+        if t <= en {
+            let p = if en > st { (t - st) / (en - st) } else { 1.0 };
+            let raw = *RPE_TWEEN_MAP.get(e.easing_type.clamp(0, 29) as usize).unwrap_or(&2);
+            let curve = TWEEN_FUNCTIONS[raw as usize](p.clamp(0.0, 1.0));
+            return e.start + curve * (e.end - e.start);
+        }
+        value = e.end;
+    }
+    value
+}
+
 fn ext_text(ext: &Option<RpeExtendedEvents>, bpm: &BpmList, t: f64) -> (String, bool) {
     let Some(ext) = ext else { return (String::new(), false) };
     let Some(events) = ext.text_events.as_ref() else { return (String::new(), false) };
@@ -429,6 +455,21 @@ fn snapshot_rpe(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
                 1.0
             };
             let distance = distance * y_scale;
+
+            // Incline (degrees) and the skew control add an angle whose sine
+            // narrows X with distance: x *= 1 - sin(a) * (distance + yOffset) * 1.25.
+            // The skew control follows ReChigros (the prpr reference has none).
+            let incline_deg = ext_incline(&line.extended, b, time)
+                + if is_hold {
+                    0.0
+                } else {
+                    ctrl_value(&line.skew_control, "skew", ctrl_distance).unwrap_or(0.0)
+                };
+            let incline_sin = incline_deg.to_radians().sin();
+            if incline_sin.abs() > 1e-12 {
+                let incline_val = 1.0 - incline_sin * (distance + y_off_engine) * 1.25;
+                x *= incline_val;
+            }
 
             let mut local = Mat3::translation(Vec2::new(x, distance)).mul(Mat3::scale(scale_x, 1.0));
             if note.above != 1 {
@@ -981,6 +1022,40 @@ mod tests {
         // y = (-1 + 2*(220/520)) / aspect.
         let expected = (-1.0 + 2.0 * (220.0 / 520.0)) / (16.0 / 9.0);
         assert!((s.lines[0].y - expected).abs() < 1e-9, "y = {}", s.lines[0].y);
+    }
+
+    #[test]
+    fn incline_narrows_x_with_distance() {
+        let mut doc = rpe_doc();
+        let chart = doc.rpe.as_mut().unwrap();
+        chart.judge_line_list[0].event_layers[0].as_mut().unwrap().speed_events = Some(vec![RpeSpeedEvent {
+            start: 1.0,
+            end: 1.0,
+            start_time: TripleValue::Number(0.0),
+            end_time: TripleValue::Number(100.0),
+            ..Default::default()
+        }]);
+        let note = &mut chart.judge_line_list[0].notes.as_mut().unwrap()[0];
+        note.position_x = 100.0;
+        note.start_time = TripleValue::Number(1.0);
+        chart.judge_line_list[0].extended = Some(RpeExtendedEvents {
+            incline_events: Some(vec![RpeEvent {
+                start: 30.0,
+                end: 30.0,
+                start_time: TripleValue::Number(0.0),
+                end_time: TripleValue::Number(100.0),
+                easing_type: 1,
+                easing_left: 0.0,
+                easing_right: 1.0,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+        let s = snapshot(&doc, 0.0, 16.0 / 9.0);
+        let base_x = 100.0 / crate::runtime::RPE_WIDTH * 2.0;
+        let distance = 0.5 * crate::runtime::RPE_SPEED_RATIO;
+        let expected = base_x * (1.0 - 30.0_f64.to_radians().sin() * distance * 1.25);
+        assert!((s.notes[0].x - expected).abs() < 1e-9, "{} vs {}", s.notes[0].x, expected);
     }
 
     #[test]

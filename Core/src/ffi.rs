@@ -227,6 +227,24 @@ fn handle(cmd: &str, args: &Value) -> Result<Value> {
 
         "summary" => with_session(|s| Ok(json!({"ok": true, "summary": summary(&s.doc), "dirty": s.dirty}))),
 
+        // Beat <-> seconds conversion using the document's BPM list. Used by
+        // the Swift layer to verify its own tempo map against the core.
+        "time" => with_session(|s| {
+            let list = crate::time::BpmList::new(s.doc.bpm_list());
+            let mut out_beats = Vec::new();
+            for value in args.get("beats").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                let beat = value.as_f64().unwrap_or(0.0);
+                let seconds = list.beat_to_seconds(beat);
+                out_beats.push(json!({"beat": beat, "seconds": seconds, "bpm": list.now_bpm(seconds)}));
+            }
+            let mut out_seconds = Vec::new();
+            for value in args.get("seconds").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                let seconds = value.as_f64().unwrap_or(0.0);
+                out_seconds.push(json!({"seconds": seconds, "beat": list.seconds_to_beat(seconds)}));
+            }
+            Ok(json!({"ok": true, "beats": out_beats, "seconds": out_seconds}))
+        }),
+
         "evaluate" => {
             let time = args.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let aspect = args.get("aspect").and_then(|v| v.as_f64()).unwrap_or(16.0 / 9.0).max(1e-3);

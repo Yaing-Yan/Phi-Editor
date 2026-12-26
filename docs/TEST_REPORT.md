@@ -7,11 +7,11 @@
 ### Rust
 
 ```text
-cargo test --lib --tests
-  phi-core 单元测试:        65 passed
+cargo test（PHI_SAMPLES_DIR=/home/yanshangxuan/Desultory）
+  phi-core 单元测试:        76 passed
+  accuracy 集成测试:        17 passed（含真实样本：数值有限、alpha 范围、序列化幂等）
   format_behavior 集成测试: 35 passed
-  sample_regression:         2 passed（需 PHI_SAMPLES_DIR）
-  doc-tests:                 0
+  sample_regression:         2 passed
 ```
 
 `PHI_SAMPLES_DIR=/home/yanshangxuan/Desultory cargo test --test sample_regression`：
@@ -27,8 +27,10 @@ sample regression: 18 files parsed, 10 with blockAreaList, 3 with extra.json,
 
 ```text
 swift test（Linux，Swift 6.4.4）
-  EditorCoreTests: 31 passed
+  EditorCoreTests: 38 passed
 ```
+
+其中 `CrossLanguageTests` 用核心的 `time` 命令对照 Swift `TempoMap`（多 BPM 分段积分与往返）。
 
 覆盖：TempoMap、SnapGrid、TimelineViewport、BeatTriple、JudgeEngine、ScoreState、AutoPlay、ImmersiveRecorder（A01–A15）、ChartSession 经 C ABI 的往返与撤销/重做、保存/重开、格式转换计划、检查。
 

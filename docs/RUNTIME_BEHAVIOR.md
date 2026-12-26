@@ -4,7 +4,8 @@
 
 1. 计算每条判定线的世界矩阵：`parentWorld * T(moveX*2/1350, moveY*2/900) * R(-rotate) * S(scaleX, scaleY)`；父线循环时停止。
 2. 判定线透明度 = 各层 `alphaEvents` 相加 / 255。
-3. 音符：`x = positionX/675`；`y = (floor(t_note) - floor(t)) * speed + yOffset*2/900*speed`；`floor = ∫speed dt * 10/45/0.83175`（各层相加）。
+3. 音符可见性：`visibleTime` 是「提前多少秒可见」，`chartTime >= noteTime - visibleTime` 时可见（默认 999999 表示始终可见，依据 ReChigros `NoteBatch` 的剔除条件）。
+4. 音符：`x = positionX/675`；`y = (floor(t_note) - floor(t)) * speed + yOffset*2/900*speed`；`floor = ∫speed dt * 10/45/0.83175`（各层相加）。
 4. Controls 以距离 `(floor_diff + yOffset) * 450` 为自变量：`alpha` 乘透明度、`size` 乘宽度（非 Hold）、`pos` 乘 X（非 Hold）、`y` 缩放位移（非 Hold）、`skew` 未在快照中应用。
 5. 背面音符绕原点旋转 180°。
 6. 世界矩阵作用于音符局部矩阵，得到位置/旋转/缩放。

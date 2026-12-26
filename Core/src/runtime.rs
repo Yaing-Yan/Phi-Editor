@@ -155,9 +155,13 @@ pub fn rpe_move_y(layers: &[Option<RpeEventLayer>], bpm: &BpmList, t: f64) -> f6
 }
 
 /// RPE note visibility: alpha at the note time, or 0 if before `visibleTime`.
-pub fn rpe_note_alpha(note: &RpeNote, bpm: &BpmList) -> f64 {
-    let time = bpm.time_beats(note.start_time.beats());
-    if note.visible_time >= time {
+pub fn rpe_note_alpha(note: &RpeNote, bpm: &BpmList, t: f64) -> f64 {
+    // `visibleTime` is a lead time: the note becomes visible that many seconds
+    // before its own time. The default 999999 means "always visible".
+    // (ReChigros culls with `noteTime - chartTime > visibleTime`.)
+    let note_time = bpm.time_beats(note.start_time.beats());
+    let visible = note.visible_time >= 999_999.0 || t >= note_time - note.visible_time;
+    if visible {
         (note.alpha as f64).min(255.0) / 255.0
     } else {
         0.0

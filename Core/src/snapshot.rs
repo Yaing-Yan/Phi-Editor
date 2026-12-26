@@ -360,10 +360,13 @@ fn ctrl_value(events: &[RpeCtrlEvent], key: &str, distance: f64) -> Option<f64> 
     Some(v0 + curve * (v1 - v0))
 }
 
-fn rpe_note_alpha(note: &RpeNote, bpm: &BpmList) -> f64 {
-    let time = bpm.time_beats(note.start_time.beats());
+fn rpe_note_alpha(note: &RpeNote, bpm: &BpmList, t: f64) -> f64 {
+    // `visibleTime` is a lead time (seconds before the note becomes visible);
+    // 999999 means always visible.
+    let note_time = bpm.time_beats(note.start_time.beats());
     let a = (note.alpha as f64 / 255.0).min(1.0);
-    if note.visible_time >= time {
+    let visible = note.visible_time >= 999_999.0 || t >= note_time - note.visible_time;
+    if visible {
         a
     } else {
         0.0
@@ -456,7 +459,7 @@ fn snapshot_rpe(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
             let floor_at_note = rpe_speed_height(&line.event_layers, b, note_time);
             let distance = (floor_at_note - line_floor) * note.speed + y_off_engine;
             let mut x = rpe_note_x(note);
-            let mut alpha = rpe_note_alpha(note, b) * alpha;
+            let mut alpha = rpe_note_alpha(note, b, time) * alpha;
             let mut scale_x = note.size;
             let is_hold = note.kind == 2;
 

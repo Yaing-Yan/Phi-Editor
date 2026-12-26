@@ -483,10 +483,10 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
 
     /// The Metal port of the ten built-in shaders lives in `Effects.metal`
     /// (a bundle resource) so CI can compile it with `xcrun metal`.
-    private static func loadEffectSource() -> String {
+    private static func loadEffectSource() -> String? {
         guard let url = Bundle.main.url(forResource: "Effects", withExtension: "metal"),
               let text = try? String(contentsOf: url, encoding: .utf8)
-        else { return "" }
+        else { return nil }
         return text
     }
 

@@ -5,7 +5,7 @@
 | 路径 | 来源 | 许可 |
 |---|---|---|
 | `Core/shaders/*.glsl`（10 个） | Phi-TKC-render-lib `prpr/src/core/shaders` | GPL-3.0-only，见 THIRD_PARTY_NOTICES.md |
-| `App/Resources/AppIcon.png`、`Assets.xcassets` | 本项目程序生成 | MIT |
+| `App/Resources/AppIcon.png`、`Assets.xcassets` | 用户提供的「ネオン4Pダイヤモンドエンブレム」裁剪为 1024×1024、深色底、无 alpha | 由用户提供 |
 
 不包含任何测试音乐、曲绘、谱面或视频。
 

@@ -206,41 +206,57 @@ struct ImmersiveView: View {
 
     private var toolbar: some View {
         VStack {
-            HStack(spacing: 10) {
-                Button {
-                    showToolbar.toggle()
-                } label: {
-                    Image(systemName: showToolbar ? "xmark" : "hand.draw")
-                        .foregroundStyle(Design.text)
+            if showToolbar {
+                HStack(spacing: 10) {
+                    Button {
+                        showToolbar = false
+                    } label: {
+                        Image(systemName: "xmark").foregroundStyle(Design.text)
+                    }
+                    .buttonStyle(.plain)
+                    Text(config.mode.label).font(Design.tiny).foregroundStyle(Design.accent)
+                    Text(config.kind.label).font(Design.tiny).foregroundStyle(Design.textDim)
+                    Text("已录入 \(recordedCount)").font(Design.mono).foregroundStyle(Design.text)
+                    if config.bpmConstraint {
+                        Text("BPM 约束 \(String(format: "%.2f", config.intervalBeats))").font(Design.tiny).foregroundStyle(Design.warn)
+                    }
+                    Spacer()
+                    Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }.buttonStyle(.plain)
+                    Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }.buttonStyle(.plain)
+                    Button {
+                        paused = true
+                        model.pause()
+                    } label: { Image(systemName: "pause.fill") }.buttonStyle(.plain)
+                    Button {
+                        model.pause()
+                        dismiss()
+                    } label: { Label("退出", systemImage: "chevron.left").font(Design.tiny) }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                Text(config.mode.label).font(Design.tiny).foregroundStyle(Design.accent)
-                Text(config.kind.label).font(Design.tiny).foregroundStyle(Design.textDim)
-                Text("已录入 \(recordedCount)").font(Design.mono).foregroundStyle(Design.text)
-                if config.bpmConstraint {
-                    Text("BPM 约束 \(String(format: "%.2f", config.intervalBeats))").font(Design.tiny).foregroundStyle(Design.warn)
+                .foregroundStyle(Design.text)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Design.panel.opacity(0.92)))
+                .padding(.top, 8)
+            } else {
+                // Hidden: only a small handle at the top-left. Taps elsewhere
+                // must reach the touch view, so no full-screen gesture.
+                HStack {
+                    Button {
+                        showToolbar = true
+                    } label: {
+                        Image(systemName: "hand.draw")
+                            .foregroundStyle(Design.text.opacity(0.7))
+                            .padding(10)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
                 }
-                Spacer()
-                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }.buttonStyle(.plain)
-                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }.buttonStyle(.plain)
-                Button {
-                    paused = true
-                    model.pause()
-                } label: { Image(systemName: "pause.fill") }.buttonStyle(.plain)
-                Button {
-                    model.pause()
-                    dismiss()
-                } label: { Label("退出", systemImage: "chevron.left") .font(Design.tiny) }
-                .buttonStyle(.plain)
+                .padding(.top, 8)
             }
-            .foregroundStyle(Design.text)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Design.panel.opacity(showToolbar ? 0.92 : 0.0)))
-            .padding(.top, 8)
             Spacer()
         }
-        .onTapGesture { showToolbar.toggle() }
+        .allowsHitTesting(true)
     }
 
     // MARK: - Flow

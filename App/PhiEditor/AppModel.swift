@@ -379,10 +379,9 @@ final class AppModel: ObservableObject {
         if let data = try? session.readEntry(name: name) {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             try? data.write(to: tmp)
-            do {
-                try audio.load(url: tmp)
-            } catch {
-                toast = error.localizedDescription
+            // Decoding (OGG) runs off the main actor so the editor stays responsive.
+            audio.loadAsync(url: tmp) { [weak self] error in
+                if let error { self?.toast = error }
             }
         }
     }

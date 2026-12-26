@@ -54,14 +54,47 @@ final class AudioEngine: ObservableObject {
     /// AVFoundation; Ogg Vorbis is decoded by stb_vorbis and written to a
     /// temporary WAV first, because AVFoundation cannot open OGG.
     func load(url: URL) throws {
-        var url = url
+        let prepared = try Self.prepare(url: url)
+        try install(url: prepared)
+    }
+
+    /// Decode on a background task and install the file on the main actor.
+    /// OGG decoding can take a second for a long song, so it must not block
+    /// the UI when a project opens.
+    func loadAsync(url: URL, completion: @escaping (String?) -> Void) {
+        Task.detached(priority: .userInitiated) {
+            do {
+                let prepared = try Self.prepare(url: url)
+                await MainActor.run {
+                    do {
+                        try self.install(url: prepared)
+                        completion(nil)
+                    } catch {
+                        completion(error.localizedDescription)
+                    }
+                }
+            } catch {
+                await MainActor.run { completion(error.localizedDescription) }
+            }
+        }
+    }
+
+    /// Prepare the URL that AVFoundation can read (decode OGG off the main
+    /// actor; reject Opus explicitly).
+    private nonisolated static func prepare(url: URL) throws -> URL {
         let ext = url.pathExtension.lowercased()
         if ext == "ogg" {
-            url = try decodeOgg(url)
-        } else if ext == "opus" {
+            return try decodeOggFile(url)
+        }
+        if ext == "opus" {
             // stb_vorbis decodes Vorbis, not Opus.
             throw AudioError.unsupportedFormat(ext)
         }
+        return url
+    }
+
+    /// Install an already-readable file and start the waveform pass.
+    private func install(url: URL) throws {
         let opened = try AVAudioFile(forReading: url)
         file = opened
         sampleRate = opened.processingFormat.sampleRate
@@ -163,7 +196,7 @@ final class AudioEngine: ObservableObject {
     // MARK: - Waveform
 
     /// Decode an Ogg Vorbis file to a temporary WAV and return its URL.
-    private func decodeOgg(_ url: URL) throws -> URL {
+    private nonisolated static func decodeOggFile(_ url: URL) throws -> URL {
         guard let data = try? Data(contentsOf: url) else {
             throw AudioError.unsupportedFormat("ogg")
         }

@@ -69,6 +69,10 @@ Scripts/test-all.sh
 PHI_SAMPLES_DIR=/path/to/samples Scripts/test-all.sh   # 额外跑真实谱面回归
 ```
 
+## 使用
+
+操作说明见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)：导入/新建、编辑、时间轴、试玩、沉浸编辑、音频、特效、备份、转换、检查与快捷键。
+
 ## 许可证
 
 代码以 MIT 许可发布，见 [LICENSE](LICENSE)。内嵌的 10 个内置 shader 来自 GPL-3.0 的 Phi-TKC-render-lib，单独声明，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。项目不打包任何测试音乐、曲绘、谱面或视频。

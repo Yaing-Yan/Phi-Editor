@@ -86,11 +86,14 @@ struct EditorView: View {
 
             Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!model.canUndo)
+                .keyboardShortcut("z", modifiers: .command)
                 .buttonStyle(.plain)
             Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
                 .disabled(!model.canRedo)
+                .keyboardShortcut("z", modifiers: [.command, .shift])
                 .buttonStyle(.plain)
             Button { model.save() } label: { Image(systemName: "square.and.arrow.down") }
+                .keyboardShortcut("s", modifiers: .command)
                 .buttonStyle(.plain)
 
             Divider().frame(height: 20).overlay(Color.white.opacity(0.1))
@@ -265,6 +268,7 @@ struct EditorView: View {
                     .frame(width: 34, height: 30)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Design.accent))
             }
+            .keyboardShortcut(.space, modifiers: [])
             .buttonStyle(.plain)
 
             Button { showPlay = true } label: {
@@ -297,6 +301,7 @@ struct EditorView: View {
                         .font(Design.label)
                         .foregroundStyle(Design.danger)
                 }
+                .keyboardShortcut(.delete, modifiers: .command)
                 .buttonStyle(.plain)
             }
 
@@ -309,8 +314,12 @@ struct EditorView: View {
                     .scaleEffect(0.8)
             }
 
-            Button { model.stepFrame(-1) } label: { Image(systemName: "backward.frame") }.buttonStyle(.plain)
-            Button { model.stepFrame(1) } label: { Image(systemName: "forward.frame") }.buttonStyle(.plain)
+            Button { model.stepFrame(-1) } label: { Image(systemName: "backward.frame") }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .buttonStyle(.plain)
+            Button { model.stepFrame(1) } label: { Image(systemName: "forward.frame") }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .buttonStyle(.plain)
 
             Toggle(isOn: $model.settings.loopEnabled) {
                 Text("循环").font(Design.label).foregroundStyle(Design.textDim)

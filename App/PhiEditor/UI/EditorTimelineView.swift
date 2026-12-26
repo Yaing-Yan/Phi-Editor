@@ -12,6 +12,9 @@ struct EditorTimelineView: View {
     @State private var drag: DragState?
     /// Tapping notes adds/removes them instead of replacing the selection.
     @State private var multiSelect = false
+    /// Rubber-band selection rectangle (time range) in multi-select mode.
+    @State private var bandStart: CGPoint?
+    @State private var bandCurrent: CGPoint?
 
     private let rulerHeight: CGFloat = 24
     private let waveHeight: CGFloat = 26
@@ -107,6 +110,18 @@ struct EditorTimelineView: View {
             model.seek(max(0, viewport.seconds(forX: Double(value.location.x))))
             return
         }
+        // Multi-select rubber band on the note track.
+        if multiSelect, bandStart == nil, drag == nil,
+           value.startLocation.y >= noteY, value.startLocation.y <= noteY + rowHeight,
+           hitTarget(at: value.startLocation) == nil {
+            bandStart = value.startLocation
+            bandCurrent = value.location
+            return
+        }
+        if bandStart != nil {
+            bandCurrent = value.location
+            return
+        }
         // Start of a track drag: either grab an object or scroll.
         if drag == nil {
             if let target = hitTarget(at: value.startLocation) {
@@ -132,6 +147,27 @@ struct EditorTimelineView: View {
         defer {
             drag = nil
             scrollAnchor = nil
+            bandStart = nil
+            bandCurrent = nil
+        }
+        if let start = bandStart, let end = bandCurrent {
+            let t0 = viewport.seconds(forX: Double(min(start.x, end.x)))
+            let t1 = viewport.seconds(forX: Double(max(start.x, end.x)))
+            if let notes = model.timeline?.notes {
+                var picked: Set<NoteRef> = []
+                for note in notes {
+                    let noteEnd = note.kind == 2 ? note.endTime : note.time
+                    guard note.time <= t1, noteEnd >= t0 else { continue }
+                    picked.insert(NoteRef(line: note.line, index: note.index))
+                }
+                var selection = SelectionRef()
+                selection.notes = picked
+                selection.line = picked.first?.line
+                model.selection = selection
+            }
+            bandStart = nil
+            bandCurrent = nil
+            return
         }
         guard let state = drag else {
             // A tap selects the object under the pointer.
@@ -349,6 +385,13 @@ struct EditorTimelineView: View {
                 Path(CGRect(x: x0, y: rulerHeight, width: max(0, x1 - x0), height: size.height - rulerHeight)),
                 with: .color(Design.accent.opacity(0.06))
             )
+        }
+
+        // Selection band.
+        if let start = bandStart, let end = bandCurrent {
+            let rect = CGRect(x: min(start.x, end.x), y: noteY, width: abs(end.x - start.x), height: rowHeight)
+            context.fill(Path(rect), with: .color(Design.accent.opacity(0.18)))
+            context.stroke(Path(rect), with: .color(Design.accent), lineWidth: 1)
         }
 
         // Playhead.

@@ -61,7 +61,7 @@ final class AudioEngine: ObservableObject {
     /// Decode on a background task and install the file on the main actor.
     /// OGG decoding can take a second for a long song, so it must not block
     /// the UI when a project opens.
-    func loadAsync(url: URL, completion: @escaping (String?) -> Void) {
+    func loadAsync(url: URL, completion: @MainActor @Sendable @escaping (String?) -> Void) {
         Task.detached(priority: .userInitiated) {
             do {
                 let prepared = try Self.prepare(url: url)

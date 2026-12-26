@@ -86,8 +86,8 @@ final class JudgeTests: XCTestCase {
 
     func testAutoPlayPicksClosestNote() {
         let notes = [
-            NoteSnapshot(line: 0, index: 0, kind: "tap", time: 1.0, x: 0, y: 0, rotation: 0, alpha: 1, scaleX: 1, scaleY: 1, tint: [1, 1, 1], above: true, fake: false, isHold: false, holdEndTime: 1, holdEndY: 0, texture: "", visible: true),
-            NoteSnapshot(line: 0, index: 1, kind: "tap", time: 1.1, x: 0, y: 0, rotation: 0, alpha: 1, scaleX: 1, scaleY: 1, tint: [1, 1, 1], above: true, fake: false, isHold: false, holdEndTime: 1.1, holdEndY: 0, texture: "", visible: true),
+            NoteSnapshot(line: 0, index: 0, kind: "tap", time: 1.0, x: 0, y: 0, rotation: 0, alpha: 1, scaleX: 1, scaleY: 1, tint: [1, 1, 1], above: true, fake: false, isHold: false, holdEndTime: 1, holdEndX: 0, holdEndY: 0, texture: "", visible: true),
+            NoteSnapshot(line: 0, index: 1, kind: "tap", time: 1.1, x: 0, y: 0, rotation: 0, alpha: 1, scaleX: 1, scaleY: 1, tint: [1, 1, 1], above: true, fake: false, isHold: false, holdEndTime: 1.1, holdEndX: 0, holdEndY: 0, texture: "", visible: true),
         ]
         XCTAssertEqual(AutoPlay.target(in: notes, now: 1.08), 1)
         XCTAssertEqual(AutoPlay.target(in: notes, now: 0.9), 0)

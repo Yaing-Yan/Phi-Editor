@@ -100,6 +100,7 @@ public struct NoteSnapshot: Codable, Identifiable, Sendable {
     public var fake: Bool
     public var isHold: Bool
     public var holdEndTime: Double
+    public var holdEndX: Double
     public var holdEndY: Double
     public var texture: String
     public var visible: Bool

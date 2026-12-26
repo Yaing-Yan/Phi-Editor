@@ -323,6 +323,190 @@ fn fake_notes_are_marked_but_still_rendered() {
     assert!(note.visible);
 }
 
+#[test]
+fn official_note_and_hold_geometry_matches_the_formulas() {
+    let mut doc = ChartDocument::new_official();
+    let chart = doc.official.as_mut().unwrap();
+    chart.format_version = 3;
+    let line = &mut chart.judge_line_list[0];
+    line.bpm = 120.0;
+    line.move_events = vec![OfficialEvent {
+        start_time: 0.0,
+        end_time: 1000.0,
+        start: 0.75,
+        end: 0.75,
+        start2: 0.25,
+        end2: 0.25,
+        ..Default::default()
+    }];
+    line.speed_events = vec![OfficialSpeedEvent {
+        start_time: 0.0,
+        end_time: 1000.0,
+        value: 1.0,
+        ..Default::default()
+    }];
+    line.notes_above = vec![OfficialNote {
+        kind: 1,
+        time: 64.0,
+        hold_time: 0.0,
+        position_x: 0.0,
+        speed: 1.0,
+        ..Default::default()
+    }];
+    line.notes_below = vec![OfficialNote {
+        kind: 3,
+        time: 64.0,
+        hold_time: 32.0,
+        position_x: 0.0,
+        speed: 1.0,
+        ..Default::default()
+    }];
+
+    let aspect = 16.0 / 9.0;
+    let s = snapshot(&doc, 0.0, aspect);
+    // Line position: x = -1 + 2*start, y = (-1 + 2*start2) / aspect.
+    assert!((s.lines[0].x - 0.5).abs() < 1e-12, "line x = {}", s.lines[0].x);
+    assert!((s.lines[0].y - (-0.5 / aspect)).abs() < 1e-12, "line y = {}", s.lines[0].y);
+
+    // 64 ticks at 120 bpm = 1 s; the height integral is divided by HEIGHT_RATIO.
+    // World position = line translation + note local position.
+    let line_y = -0.5 / aspect;
+    let height = 1.0 / HEIGHT_RATIO;
+    let above = s.notes.iter().find(|n| n.above).unwrap();
+    assert!((above.time - 1.0).abs() < 1e-12);
+    assert!((above.x - 0.5).abs() < 1e-12, "note x = {}", above.x);
+    assert!((above.y - (line_y + height)).abs() < 1e-12, "note y = {}", above.y);
+
+    let below = s.notes.iter().find(|n| !n.above).unwrap();
+    assert!(below.is_hold);
+    // Back notes are rotated by 180 degrees but keep their position.
+    assert!((below.rotation - 180.0).abs() < 1e-9, "rotation = {}", below.rotation);
+    assert!((below.y - (line_y + height)).abs() < 1e-12, "below y = {}", below.y);
+    // The tail extends along the note's local +y; a back-side note is flipped
+    // by 180 degrees, so its tail goes downward in world space.
+    let r = 60.0 / 32.0 / 120.0;
+    let hold_length = 32.0 * 1.0 * r / HEIGHT_RATIO;
+    let expected_end = line_y + height - hold_length;
+    assert!((below.hold_end_y - expected_end).abs() < 1e-9, "hold end = {}", below.hold_end_y);
+}
+
+fn ctrl(key: &str, x: f64, value: f64) -> RpeCtrlEvent {
+    RpeCtrlEvent {
+        easing: 1,
+        x,
+        value: std::collections::BTreeMap::from([(key.to_string(), value)]),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn rpe_move_scales_to_engine_units_and_layers_add() {
+    let mut doc = rpe_fixture();
+    let chart = doc.rpe.as_mut().unwrap();
+    chart.judge_line_list[0].event_layers = vec![
+        Some(RpeEventLayer {
+            move_x_events: Some(vec![ev(100.0, 100.0, 0.0, 1000.0, 1)]),
+            alpha_events: Some(vec![ev(255.0, 255.0, 0.0, 1000.0, 1)]),
+            ..Default::default()
+        }),
+        Some(RpeEventLayer {
+            move_x_events: Some(vec![ev(200.0, 200.0, 0.0, 1000.0, 1)]),
+            ..Default::default()
+        }),
+    ];
+    let s = snapshot(&doc, 0.0, 16.0 / 9.0);
+    // 300 units of moveX -> 300 * 2 / 1350 in engine units.
+    let expected = 300.0 * 2.0 / RPE_WIDTH;
+    assert!((s.lines[0].x - expected).abs() < 1e-12, "x = {}", s.lines[0].x);
+    // moveY is scaled by 2 / 900.
+    let mut doc = rpe_fixture();
+    let chart = doc.rpe.as_mut().unwrap();
+    chart.judge_line_list[0].event_layers[0].as_mut().unwrap().move_y_events =
+        Some(vec![ev(450.0, 450.0, 0.0, 1000.0, 1)]);
+    let s = snapshot(&doc, 0.0, 16.0 / 9.0);
+    assert!((s.lines[0].y - 1.0).abs() < 1e-12, "y = {}", s.lines[0].y);
+}
+
+#[test]
+fn rpe_rotation_is_negated_and_layers_add() {
+    let mut doc = rpe_fixture();
+    let chart = doc.rpe.as_mut().unwrap();
+    chart.judge_line_list[0].event_layers = vec![
+        Some(RpeEventLayer {
+            rotate_events: Some(vec![ev(10.0, 10.0, 0.0, 1000.0, 1)]),
+            alpha_events: Some(vec![ev(255.0, 255.0, 0.0, 1000.0, 1)]),
+            ..Default::default()
+        }),
+        Some(RpeEventLayer {
+            rotate_events: Some(vec![ev(20.0, 20.0, 0.0, 1000.0, 1)]),
+            ..Default::default()
+        }),
+    ];
+    let s = snapshot(&doc, 0.0, 16.0 / 9.0);
+    // The reference negates stored rotate events: 10 + 20 -> -30 degrees.
+    assert!((s.lines[0].rotation - (-30.0)).abs() < 1e-9, "rotation = {}", s.lines[0].rotation);
+}
+
+#[test]
+fn rpe_controls_scale_the_note_by_distance() {
+    let mut doc = rpe_fixture();
+    let line = &mut doc.rpe.as_mut().unwrap().judge_line_list[0];
+    line.notes = Some(vec![RpeNote {
+        kind: 1,
+        above: 1,
+        alpha: 255,
+        start_time: TripleValue::Number(2.0),
+        end_time: TripleValue::Number(2.0),
+        position_x: 100.0,
+        size: 1.0,
+        speed: 1.0,
+        visible_time: 999_999.0,
+        ..Default::default()
+    }]);
+    line.alpha_control = vec![ctrl("alpha", 0.0, 0.5)];
+    line.size_control = vec![ctrl("size", 0.0, 2.0)];
+    line.pos_control = vec![ctrl("pos", 0.0, 0.5)];
+    line.y_control = vec![ctrl("y", 0.0, 2.0)];
+
+    let s = snapshot(&doc, 0.0, 16.0 / 9.0);
+    let note = &s.notes[0];
+    let base_x = 100.0 / (RPE_WIDTH / 2.0);
+    let base_y = 1.0 * RPE_SPEED_RATIO;
+    assert!((note.alpha - 0.5).abs() < 1e-12, "alpha = {}", note.alpha);
+    assert!((note.scale_x - 2.0).abs() < 1e-12, "scale_x = {}", note.scale_x);
+    assert!((note.x - base_x * 0.5).abs() < 1e-12, "x = {}", note.x);
+    assert!((note.y - base_y * 2.0).abs() < 1e-12, "y = {}", note.y);
+}
+
+#[test]
+fn rpe_controls_are_ignored_for_holds() {
+    let mut doc = rpe_fixture();
+    let line = &mut doc.rpe.as_mut().unwrap().judge_line_list[0];
+    line.notes = Some(vec![RpeNote {
+        kind: 2,
+        above: 1,
+        alpha: 255,
+        start_time: TripleValue::Number(2.0),
+        end_time: TripleValue::Number(4.0),
+        position_x: 100.0,
+        size: 1.0,
+        speed: 1.0,
+        visible_time: 999_999.0,
+        ..Default::default()
+    }]);
+    line.alpha_control = vec![ctrl("alpha", 0.0, 0.5)];
+    line.size_control = vec![ctrl("size", 0.0, 2.0)];
+    line.pos_control = vec![ctrl("pos", 0.0, 0.5)];
+    line.y_control = vec![ctrl("y", 0.0, 2.0)];
+
+    let s = snapshot(&doc, 0.0, 16.0 / 9.0);
+    let note = &s.notes[0];
+    // Hold is excluded from size/pos/y controls, but alpha still applies.
+    assert!((note.alpha - 0.5).abs() < 1e-12, "alpha = {}", note.alpha);
+    assert!((note.scale_x - 1.0).abs() < 1e-12, "scale_x = {}", note.scale_x);
+    assert!((note.x - 100.0 / (RPE_WIDTH / 2.0)).abs() < 1e-12, "x = {}", note.x);
+}
+
 // ---------------------------------------------------------------------------
 // Parsing / serialisation
 // ---------------------------------------------------------------------------
@@ -388,6 +572,272 @@ fn zip_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         zip.finish().unwrap();
     }
     buffer.into_inner()
+}
+
+#[test]
+fn rich_rpe_chart_round_trips_every_field() {
+    let mut chart = RpeChart {
+        meta: RpeMeta {
+            rpe_version: Some(json!("1.6.1")),
+            name: "Test".into(),
+            offset: 250,
+            background: "bg.png".into(),
+            charter: "charter".into(),
+            composer: "composer".into(),
+            illustration: "ill.png".into(),
+            level: "Lv.10".into(),
+            song: "song.ogg".into(),
+            ..Default::default()
+        },
+        bpm_list: vec![
+            RpeBpmItem { bpm: 120.0, start_time: tv(0, 0, 1), ..Default::default() },
+            RpeBpmItem { bpm: 180.0, start_time: tv(4, 0, 1), ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    chart.judge_line_list = vec![RpeJudgeLine {
+        group: 1,
+        name: "Line".into(),
+        texture: "line.png".into(),
+        anchor: RpeAnchor::new(0.5, 0.25),
+        father: Some(-1),
+        event_layers: vec![
+            Some(RpeEventLayer {
+                move_x_events: Some(vec![RpeEvent {
+                    bezier: 1,
+                    bezier_points: [0.1, 0.2, 0.3, 0.4],
+                    easing_left: 0.1,
+                    easing_right: 0.9,
+                    start: 0.0,
+                    end: 100.0,
+                    start_time: tv(0, 0, 1),
+                    end_time: tv(1, 0, 1),
+                    ..Default::default()
+                }]),
+                move_y_events: Some(vec![ev(10.0, 20.0, 0.0, 1.0, 3)]),
+                rotate_events: Some(vec![ev(0.0, 45.0, 0.0, 2.0, 2)]),
+                alpha_events: Some(vec![ev(255.0, 128.0, 0.0, 4.0, 1)]),
+                speed_events: Some(vec![RpeSpeedEvent {
+                    start: 1.0,
+                    end: 2.0,
+                    start_time: TripleValue::Number(0.0),
+                    end_time: TripleValue::Number(4.0),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            None,
+        ],
+        extended: Some(RpeExtendedEvents {
+            color_events: Some(vec![RpeColorEvent {
+                start: [255, 0, 0],
+                end: [0, 255, 0],
+                start_time: tv(0, 0, 1),
+                end_time: tv(1, 0, 1),
+                ..Default::default()
+            }]),
+            text_events: Some(vec![RpeTextEvent {
+                start: "A".into(),
+                end: "B".into(),
+                start_time: tv(0, 0, 1),
+                end_time: tv(2, 0, 1),
+                ..Default::default()
+            }]),
+            scale_x_events: Some(vec![ev(1.0, 2.0, 0.0, 4.0, 1)]),
+            scale_y_events: Some(vec![ev(1.0, 0.5, 0.0, 4.0, 1)]),
+            incline_events: Some(vec![ev(0.0, 15.0, 0.0, 4.0, 1)]),
+            gif_events: Some(vec![ev(0.0, 1.0, 0.0, 4.0, 1)]),
+            paint_events: Some(vec![ev(0.0, 1.0, 0.0, 4.0, 1)]),
+            ..Default::default()
+        }),
+        notes: Some(vec![
+            RpeNote {
+                kind: 1,
+                above: 1,
+                alpha: 200,
+                start_time: tv(1, 0, 1),
+                end_time: tv(1, 0, 1),
+                position_x: 100.0,
+                size: 1.2,
+                speed: 2.0,
+                is_fake: 1,
+                visible_time: 3.0,
+                y_offset: 50.0,
+                hitsound: Some("hit.ogg".into()),
+                judge_area: 1.5,
+                tint: Some(RpeColor { r: 255, g: 0, b: 0 }),
+                color: Some(RpeColor { r: 0, g: 255, b: 0 }),
+                tint_hit_effects: Some(RpeColor { r: 0, g: 0, b: 255 }),
+                ..Default::default()
+            },
+            RpeNote {
+                kind: 2,
+                above: 0,
+                start_time: tv(2, 0, 1),
+                end_time: tv(3, 0, 1),
+                position_x: -50.0,
+                ..Default::default()
+            },
+            RpeNote { kind: 3, ..Default::default() },
+            RpeNote { kind: 4, ..Default::default() },
+        ]),
+        pos_control: vec![ctrl("pos", 0.0, 1.0), ctrl("pos", 100.0, 0.5)],
+        size_control: vec![ctrl("size", 0.0, 1.0)],
+        y_control: vec![ctrl("y", 0.0, 2.0)],
+        skew_control: vec![ctrl("skew", 0.0, 10.0)],
+        alpha_control: vec![ctrl("alpha", 0.0, 1.0)],
+        num_of_notes: Some(4),
+        rotate_with_father: Some(true),
+        ..Default::default()
+    }];
+
+    let doc = ChartDocument {
+        rpe: Some(chart.clone()),
+        format: ChartFormat::Rpe,
+        ..Default::default()
+    };
+    let body = chart_body_json(&doc).unwrap();
+    let parsed = parse_rpe(&body).unwrap();
+    let before = serde_json::to_value(&chart).unwrap();
+    let after = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(before, after, "rich RPE chart lost data on export/import");
+}
+
+#[test]
+fn rich_official_chart_round_trips_every_field() {
+    let chart = OfficialChart {
+        format_version: 3,
+        offset: 0.5,
+        judge_line_list: vec![OfficialJudgeLine {
+            bpm: 150.0,
+            disappear_events: vec![OfficialEvent { start_time: 0.0, end_time: 100.0, start: 1.0, end: 0.0, ..Default::default() }],
+            rotate_events: vec![OfficialEvent { start_time: 0.0, end_time: 100.0, start: 0.0, end: 90.0, ..Default::default() }],
+            move_events: vec![OfficialEvent { start_time: 0.0, end_time: 100.0, start: 0.25, end: 0.75, start2: 0.1, end2: 0.9, ..Default::default() }],
+            speed_events: vec![OfficialSpeedEvent { start_time: 0.0, end_time: 100.0, value: 1.5, floor_position: Some(2.0), ..Default::default() }],
+            notes_above: vec![OfficialNote { kind: 1, time: 10.0, hold_time: 0.0, position_x: 3.0, speed: 1.0, floor_position: 0.0, ..Default::default() }],
+            notes_below: vec![OfficialNote { kind: 3, time: 20.0, hold_time: 10.0, position_x: -3.0, speed: 2.0, floor_position: 1.0, ..Default::default() }],
+            ..Default::default()
+        }],
+        block_area_list: vec![OfficialBlockArea {
+            top_right_percentage: RpeAnchor::new(0.75, 0.25),
+            bottom_left_percentage: RpeAnchor::new(0.25, 0.75),
+            appear_time: 1.0,
+            enable_time: 2.0,
+            disable_time: 3.0,
+            disappear_time: 4.0,
+            is_subtract: true,
+            rotate_events: vec![OfficialBlockRotateEvent { anchor: RpeAnchor::new(0.5, 0.5), time: 1.0, ease_type: 2, rotation: 45.0, ..Default::default() }],
+            move_events: vec![OfficialBlockMoveEvent { end_position: RpeAnchor::new(0.6, 0.4), time: 2.0, ease_type_x: 3, ease_type_y: 4, ..Default::default() }],
+            scale_events: vec![OfficialBlockScaleEvent { anchor: RpeAnchor::new(0.5, 0.5), time: 3.0, ease_type_x: 5, ease_type_y: 6, scale: RpeAnchor::new(2.0, 0.5), ..Default::default() }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let doc = ChartDocument {
+        official: Some(chart.clone()),
+        format: ChartFormat::Phigros,
+        ..Default::default()
+    };
+    let body = chart_body_json(&doc).unwrap();
+    let parsed = parse_official(&body).unwrap();
+    assert_eq!(
+        serde_json::to_value(&chart).unwrap(),
+        serde_json::to_value(&parsed).unwrap(),
+        "rich Official chart lost data on export/import"
+    );
+}
+
+#[test]
+fn chart_info_round_trips_through_info_yml() {
+    use phi_core::export::info_yml;
+    use phi_core::parse::parse_info_yml;
+    let mut info = ChartInfo::default();
+    info.name = "Song".into();
+    info.difficulty = 15.5;
+    info.level = "IN Lv.15".into();
+    info.charter = "Charter".into();
+    info.composer = "Composer".into();
+    info.illustrator = "Illustrator".into();
+    info.chart = "chart.json".into();
+    info.music = "music.ogg".into();
+    info.illustration = "ill.png".into();
+    info.unlock_video = Some("unlock.mp4".into());
+    info.preview_start = 12.5;
+    info.preview_end = Some(30.0);
+    info.aspect_ratio = 1.6;
+    info.background_dim = 0.7;
+    info.line_length = 7.5;
+    info.offset = -0.25;
+    info.tip = Some("tip".into());
+    info.tags = vec!["a".into(), "b".into()];
+    info.intro = "intro".into();
+    info.hold_partial_cover = true;
+
+    let doc = ChartDocument {
+        info: info.clone(),
+        rpe: Some(ChartDocument::new_rpe().rpe.unwrap()),
+        format: ChartFormat::Rpe,
+        ..Default::default()
+    };
+    let text = info_yml(&doc).unwrap();
+    let parsed = parse_info_yml(text.as_bytes()).unwrap();
+    assert_eq!(parsed.name, info.name);
+    assert!((parsed.difficulty - info.difficulty).abs() < 1e-9);
+    assert_eq!(parsed.level, info.level);
+    assert_eq!(parsed.charter, info.charter);
+    assert_eq!(parsed.composer, info.composer);
+    assert_eq!(parsed.illustrator, info.illustrator);
+    assert_eq!(parsed.chart, info.chart);
+    assert_eq!(parsed.music, info.music);
+    assert_eq!(parsed.illustration, info.illustration);
+    assert_eq!(parsed.unlock_video, info.unlock_video);
+    assert!((parsed.preview_start - info.preview_start).abs() < 1e-9);
+    assert_eq!(parsed.preview_end, info.preview_end);
+    assert!((parsed.aspect_ratio - info.aspect_ratio).abs() < 1e-9);
+    assert!((parsed.background_dim - info.background_dim).abs() < 1e-9);
+    assert!((parsed.line_length - info.line_length).abs() < 1e-9);
+    assert!((parsed.offset - info.offset).abs() < 1e-9);
+    assert_eq!(parsed.tip, info.tip);
+    assert_eq!(parsed.tags, info.tags);
+    assert_eq!(parsed.intro, info.intro);
+    assert_eq!(parsed.hold_partial_cover, info.hold_partial_cover);
+}
+
+#[test]
+fn check_flags_duplicates_bad_bpm_and_hold_order() {
+    use phi_core::check::check;
+    let mut doc = rpe_fixture();
+    let chart = doc.rpe.as_mut().unwrap();
+    chart.bpm_list.push(RpeBpmItem { bpm: 0.0, start_time: tv(8, 0, 1), ..Default::default() });
+    let line = &mut chart.judge_line_list[0];
+    line.notes = Some(vec![
+        RpeNote {
+            kind: 1,
+            start_time: TripleValue::Number(2.0),
+            end_time: TripleValue::Number(2.0),
+            visible_time: 999_999.0,
+            ..Default::default()
+        },
+        RpeNote {
+            kind: 1,
+            start_time: TripleValue::Number(2.0),
+            end_time: TripleValue::Number(2.0),
+            visible_time: 999_999.0,
+            ..Default::default()
+        },
+        RpeNote {
+            kind: 2,
+            start_time: TripleValue::Number(4.0),
+            end_time: TripleValue::Number(3.0),
+            visible_time: 999_999.0,
+            ..Default::default()
+        },
+    ]);
+    let findings = check(&doc);
+    let codes: Vec<&str> = findings.iter().map(|f| f.code.as_str()).collect();
+    assert!(codes.contains(&"bad-bpm"), "codes = {codes:?}");
+    assert!(codes.contains(&"duplicate-note"), "codes = {codes:?}");
+    assert!(codes.contains(&"bad-hold"), "codes = {codes:?}");
 }
 
 #[test]

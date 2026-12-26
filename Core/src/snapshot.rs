@@ -87,6 +87,7 @@ pub struct NoteSnapshot {
     pub fake: bool,
     pub is_hold: bool,
     pub hold_end_time: f64,
+    pub hold_end_x: f64,
     pub hold_end_y: f64,
     pub texture: String,
     pub visible: bool,
@@ -509,11 +510,16 @@ fn snapshot_rpe(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
             let (wsx, wsy) = (world.m[0].hypot(world.m[3]), world.m[1].hypot(world.m[4]));
 
             let hold_end_time = if is_hold { b.time_beats(note.end_time.beats()) } else { note_time };
-            let hold_end_y = if is_hold {
+            // The tail must be in world space: the line may be translated or
+            // rotated, and the note itself may be flipped for the back side.
+            let (hold_end_x, hold_end_y) = if is_hold {
                 let end_floor = rpe_speed_height(&line.event_layers, b, hold_end_time);
-                (end_floor - line_floor) * note.speed + y_off_engine
+                let end_distance =
+                    ((end_floor - line_floor) * note.speed + y_off_engine) * y_scale;
+                let end_world = world.transform_point(Vec2::new(0.0, end_distance - distance));
+                (end_world.x, end_world.y)
             } else {
-                distance
+                (pos.x, pos.y)
             };
 
             let tint = note
@@ -545,9 +551,11 @@ fn snapshot_rpe(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
                 fake: note.is_fake != 0,
                 is_hold,
                 hold_end_time,
+                hold_end_x,
                 hold_end_y,
                 texture: String::new(),
-                visible: alpha > 0.0 && (note.visible_time >= note_time || is_hold),
+                // alpha already encodes the visibleTime lead window.
+                visible: alpha > 0.0,
             });
         }
     }
@@ -690,7 +698,13 @@ fn snapshot_official(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
                 let rot2 = world.m[3].atan2(world.m[0]).to_degrees();
                 let is_hold = note.kind == 3;
                 let hold_end_time = if is_hold { (note.time + note.hold_time) * r } else { t };
-                let hold_end_y = if is_hold { y_local + note.hold_time * note.speed * r / HEIGHT_RATIO } else { y_local };
+                let hold_length = note.hold_time * note.speed * r / HEIGHT_RATIO;
+                let (hold_end_x, hold_end_y) = if is_hold {
+                    let end_world = world.transform_point(Vec2::new(0.0, hold_length));
+                    (end_world.x, end_world.y)
+                } else {
+                    (pos.x, pos.y)
+                };
                 snap.notes.push(NoteSnapshot {
                     line: i,
                     index: ni,
@@ -714,6 +728,7 @@ fn snapshot_official(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
                     fake: false,
                     is_hold,
                     hold_end_time,
+                    hold_end_x,
                     hold_end_y,
                     texture: String::new(),
                     visible: alpha > 0.0,
@@ -855,10 +870,12 @@ fn snapshot_pec(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
             let rot2 = world.m[3].atan2(world.m[0]).to_degrees();
             let is_hold = note.kind == 2;
             let hold_end_time = if is_hold { bpm.time_beats(note.end_beat) } else { note_time };
-            let hold_end_y = if is_hold {
-                (pec_floor(line, hold_end_time) - floor) * note.speed
+            let (hold_end_x, hold_end_y) = if is_hold {
+                let end_distance = (pec_floor(line, hold_end_time) - floor) * note.speed;
+                let end_world = world.transform_point(Vec2::new(0.0, end_distance - y_local));
+                (end_world.x, end_world.y)
             } else {
-                y_local
+                (pos.x, pos.y)
             };
             snap.notes.push(NoteSnapshot {
                 line: i,
@@ -883,6 +900,7 @@ fn snapshot_pec(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
                 fake: note.fake,
                 is_hold,
                 hold_end_time,
+                hold_end_x,
                 hold_end_y,
                 texture: String::new(),
                 visible: alpha > 0.0,

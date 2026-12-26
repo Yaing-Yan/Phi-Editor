@@ -9,7 +9,7 @@
 ```text
 cargo test（PHI_SAMPLES_DIR=/home/yanshangxuan/Desultory）
   phi-core 单元测试:        76 passed
-  accuracy 集成测试:        17 passed（含真实样本：数值有限、alpha 范围、序列化幂等）
+  accuracy 集成测试:        26 passed（含真实样本：数值有限、alpha 范围、序列化幂等）
   format_behavior 集成测试: 35 passed
   sample_regression:         2 passed
 ```

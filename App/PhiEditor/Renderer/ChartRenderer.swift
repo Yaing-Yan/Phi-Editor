@@ -315,7 +315,7 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         let sorted = snapshot.notes.filter { $0.visible && $0.alpha > 0.001 }
         for note in sorted where note.isHold {
             let bottom = clipPoint(note.x, note.y)
-            let top = clipPoint(note.x, note.holdEndY)
+            let top = clipPoint(note.holdEndX, note.holdEndY)
             let minY = min(bottom.y, top.y)
             let maxY = max(bottom.y, top.y)
             let width = Float(note.scaleX) * 0.055

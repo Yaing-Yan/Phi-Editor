@@ -162,6 +162,18 @@ struct ImmersiveView: View {
                 .labelsHidden()
             }
 
+            HStack(spacing: 8) {
+                Text("输入校准").font(Design.label).foregroundStyle(Design.textDim)
+                Stepper(
+                    "\(Int((config.calibration * 1000).rounded())) ms",
+                    value: $config.calibration,
+                    in: -0.25...0.25,
+                    step: 0.005
+                )
+                .font(Design.mono)
+                Text("触控延迟补偿，正数表示音符更晚").font(Design.tiny).foregroundStyle(Design.textFaint)
+            }
+
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.buttonStyle(SecondaryButtonStyle())

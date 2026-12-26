@@ -81,6 +81,8 @@ final class AppModel: ObservableObject {
     /// Background video (extra.json videos[]).
     let video = VideoBackground()
     @Published var videoActive = false
+    /// Note copied with ⌘C, pasted at the playhead.
+    @Published var clipboard: ClipboardNote?
     private var videoCancellable: AnyCancellable?
     let renderer: ChartRenderer?
 
@@ -510,6 +512,74 @@ final class AppModel: ObservableObject {
             edit(["cmd": "delete_block", "index": block])
             selection = SelectionRef()
         }
+    }
+
+    // MARK: - Clipboard
+
+    struct ClipboardNote {
+        var kind: Int
+        var beat: Double
+        var endBeat: Double
+        var x: Double
+        var above: Bool
+        var speed: Double
+        var size: Double
+        var alpha: Int
+        var fake: Bool
+    }
+
+    func copySelection() {
+        guard let ref = selection.note, let fields = try? session.note(line: ref.line, index: ref.index) else {
+            toast = "先选择一个音符"
+            return
+        }
+        clipboard = ClipboardNote(
+            kind: fields.kind,
+            beat: fields.startBeat,
+            endBeat: fields.endBeat,
+            x: fields.positionX,
+            above: fields.above,
+            speed: fields.speed,
+            size: fields.size,
+            alpha: fields.alpha,
+            fake: fields.fake
+        )
+        toast = "已复制音符"
+    }
+
+    func paste() {
+        guard let clip = clipboard else {
+            toast = "剪贴板为空"
+            return
+        }
+        let map = TempoMap(pairs: summary?.bpm ?? [[0, 120]])
+        let target = map.beat(forSeconds: time)
+        let delta = target - clip.beat
+        let line = selection.line ?? 0
+        // RPE: 1 Tap / 2 Hold / 3 Flick / 4 Drag.
+        // Official: 1 Tap / 2 Drag / 3 Hold / 4 Flick.
+        let officialNames = [1: "tap", 2: "drag", 3: "hold", 4: "flick"]
+        let rpeNames = [1: "tap", 2: "hold", 3: "flick", 4: "drag"]
+        let kindName = (summary?.format == "phigros" ? officialNames[clip.kind] : rpeNames[clip.kind]) ?? "tap"
+        editBatch([[
+            "cmd": "add_note",
+            "line": line,
+            "kind": kindName,
+            "beat": clip.beat + delta,
+            "endBeat": clip.endBeat + delta,
+            "x": clip.x,
+            "above": clip.above,
+            "fake": clip.fake,
+            "speed": clip.speed,
+            "size": clip.size,
+            "alpha": clip.alpha,
+        ]])
+        toast = "已粘贴到第 \(String(format: "%.2f", target)) 拍"
+    }
+
+    func duplicateSelection() {
+        copySelection()
+        paste()
     }
 
     // MARK: - Hit testing

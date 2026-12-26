@@ -100,8 +100,30 @@ struct EditorTimelineView: View {
             beat += beatStep
         }
 
+        // Waveform row (real decoded peaks, not a synthetic curve).
+        let waveY = rulerHeight + 2
+        let waveH: CGFloat = 26
+        context.fill(Path(CGRect(x: 0, y: waveY, width: size.width, height: waveH)), with: .color(Design.panel.opacity(0.55)))
+        let peaks = model.audio.peaks
+        if !peaks.isEmpty, model.audio.duration > 0 {
+            let duration = model.audio.duration
+            var wave = Path()
+            let step = max(2.0, Double(size.width) / 600.0)
+            var x = 0.0
+            while x < Double(size.width) {
+                let t = viewport.seconds(forX: x)
+                if t >= 0 && t <= duration {
+                    let idx = min(peaks.count - 1, max(0, Int(t / duration * Double(peaks.count - 1))))
+                    let h = CGFloat(peaks[idx]) * waveH
+                    wave.addRect(CGRect(x: CGFloat(x), y: waveY + (waveH - h) / 2, width: CGFloat(step / 2), height: h))
+                }
+                x += step
+            }
+            context.fill(wave, with: .color(Design.accent.opacity(0.35)))
+        }
+
         // Note track.
-        let noteY = rulerHeight + 4
+        let noteY = waveY + waveH + 4
         context.fill(Path(CGRect(x: 0, y: noteY, width: size.width, height: rowHeight)), with: .color(Design.panel))
         if let notes = model.timeline?.notes {
             for note in notes where note.time <= endSeconds && note.endTime >= viewport.start {

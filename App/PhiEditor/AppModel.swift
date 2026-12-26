@@ -76,6 +76,8 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 final class AppModel: ObservableObject {
     let session = ChartSession()
     let audio = AudioEngine()
+    /// Rotating backups next to the projects.
+    let backups: BackupStore
     let renderer: ChartRenderer?
 
     @Published var summary: ChartSummary?
@@ -136,9 +138,47 @@ final class AppModel: ObservableObject {
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval = 0
     private var snapshotTime: Double = -1
+    private var lastAutosave: CFAbsoluteTime = 0
 
     init() {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let root = documents.appendingPathComponent("PhiEditor", isDirectory: true)
+        backups = BackupStore(root: root.appendingPathComponent("Backups", isDirectory: true))
         renderer = MTLCreateSystemDefaultDevice().flatMap { ChartRenderer(device: $0) }
+    }
+
+    // MARK: - Autosave / backup
+
+    /// Save the open project and rotate a backup copy. Called from the frame
+    /// clock every 30 s and when the app goes to the background.
+    func autosaveIfNeeded() {
+        guard session.dirty, let url = currentURL else { return }
+        do {
+            _ = try session.save(path: url.path)
+            backups.backup(url: url)
+            toast = "已自动保存"
+        } catch {
+            toast = "自动保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Restore the newest backup of `url` and reopen it.
+    func restoreLatestBackup(for url: URL) {
+        let name = url.deletingPathExtension().lastPathComponent
+        guard let backup = backups.latest(for: name) else {
+            toast = "没有可用的备份"
+            return
+        }
+        guard backups.restore(backup, to: url) else {
+            toast = "恢复失败"
+            return
+        }
+        open(url: url)
+        toast = "已从备份恢复"
+    }
+
+    func backupCount(for url: URL) -> Int {
+        backups.backups(for: url.deletingPathExtension().lastPathComponent).count
     }
 
     // MARK: - Lifecycle
@@ -156,6 +196,11 @@ final class AppModel: ObservableObject {
     }
 
     private func tick() {
+        let host = CFAbsoluteTimeGetCurrent()
+        if host - lastAutosave > 30 {
+            lastAutosave = host
+            autosaveIfNeeded()
+        }
         guard playing else { return }
         let now = CFAbsoluteTimeGetCurrent()
         let dt = now - lastTick

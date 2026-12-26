@@ -101,6 +101,12 @@ final class ProjectStore: ObservableObject {
         refresh()
     }
 
+    /// Newest backup of a project, if any.
+    func latestBackup(for item: ProjectItem) -> URL? {
+        let backups = root.appendingPathComponent("Backups", isDirectory: true)
+        return BackupStore(root: backups).latest(for: item.name)
+    }
+
     /// Read only the metadata of a package without keeping it open.
     func peek(_ item: ProjectItem) -> ChartSummary? {
         let session = ChartSession()
@@ -141,6 +147,9 @@ struct ProjectBrowserView: View {
                                         renameText = item.name
                                     }
                                     Button("复制") { store.duplicate(item) }
+                                    if store.latestBackup(for: item) != nil {
+                                        Button("恢复最近备份") { model.restoreLatestBackup(for: item.url) }
+                                    }
                                     Divider()
                                     Button("删除", role: .destructive) { deleteTarget = item }
                                 }

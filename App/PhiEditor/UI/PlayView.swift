@@ -17,6 +17,14 @@ struct PlayView: View {
     @State private var lastJudgementDate = Date.distantPast
     @State private var showPause = false
     @State private var startTime: Double = 0
+    /// Holds currently under a finger, keyed by touch id.
+    @State private var activeHolds: [Int: ActiveHold] = [:]
+
+    private struct ActiveHold {
+        var ref: NoteRef
+        var start: Judgement
+        var endTime: Double
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -173,6 +181,15 @@ struct PlayView: View {
 
     private func processFrame(_ now: Double) {
         guard !counting, !showPause, let snapshot = model.snapshot else { return }
+        // A held note that reaches its end while still held is scored with its
+        // start judgement.
+        // Snapshot the finished holds first: mutating a dictionary while
+        // iterating it is a runtime error.
+        let finished = activeHolds.filter { now >= $0.value.endTime }
+        for (id, hold) in finished {
+            apply(hold.start, to: hold.ref)
+            activeHolds.removeValue(forKey: id)
+        }
         for note in snapshot.notes where !note.fake {
             let ref = NoteRef(line: note.line, index: note.index)
             if judged.contains(ref) { continue }
@@ -187,7 +204,26 @@ struct PlayView: View {
     }
 
     private func handleTouch(_ event: MultiTouchView.Event) {
-        guard event.phase == .began, !counting, !showPause, !autoPlay else { return }
+        guard !counting, !showPause, !autoPlay else { return }
+        switch event.phase {
+        case .began:
+            beginTouch(event)
+        case .ended, .cancelled:
+            // Release: a hold released too early is downgraded.
+            if let hold = activeHolds.removeValue(forKey: event.id) {
+                let judgement = HoldJudge.releaseJudgement(
+                    time: model.time,
+                    holdEndTime: hold.endTime,
+                    start: hold.start
+                ) ?? hold.start
+                apply(judgement, to: hold.ref)
+            }
+        case .moved:
+            break
+        }
+    }
+
+    private func beginTouch(_ event: MultiTouchView.Event) {
         guard let snapshot = model.snapshot else { return }
         let chart = model.chartPoint(event.location, in: UIScreen.main.bounds.size)
         let now = model.time
@@ -201,8 +237,14 @@ struct PlayView: View {
                 best = (note, judgement)
             }
         }
-        if let best {
-            apply(best.judgement, to: NoteRef(line: best.note.line, index: best.note.index))
+        guard let best else { return }
+        let ref = NoteRef(line: best.note.line, index: best.note.index)
+        if best.note.isHold {
+            // Holds are scored on release or at the end of the hold.
+            activeHolds[event.id] = ActiveHold(ref: ref, start: best.judgement, endTime: best.note.holdEndTime)
+            judged.insert(ref)
+        } else {
+            apply(best.judgement, to: ref)
         }
     }
 

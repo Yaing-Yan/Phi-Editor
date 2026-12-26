@@ -88,6 +88,49 @@ public enum JudgeEngine {
     }
 }
 
+/// Hold judgement: the head is judged at press time and the tail must stay
+/// held until `holdEndTime - upTolerance`.
+public struct HoldState: Equatable, Sendable {
+    public var note: NoteRefKey
+    public var startJudgement: Judgement
+    public var holdEndTime: Double
+    public var released: Bool
+
+    public init(note: NoteRefKey, startJudgement: Judgement, holdEndTime: Double, released: Bool = false) {
+        self.note = note
+        self.startJudgement = startJudgement
+        self.holdEndTime = holdEndTime
+        self.released = released
+    }
+}
+
+/// Identifies a note without depending on the UI layer.
+public struct NoteRefKey: Equatable, Hashable, Sendable {
+    public var line: Int
+    public var index: Int
+
+    public init(line: Int, index: Int) {
+        self.line = line
+        self.index = index
+    }
+}
+
+public enum HoldJudge {
+    /// Judgement when a finger is released at `time`.
+    ///
+    /// Releasing before `holdEndTime - upTolerance` turns the hold into a Bad
+    /// (the reference keeps the head judgement otherwise). The returned value
+    /// is the judgement to apply to the hold, or `nil` when nothing changes.
+    public static func releaseJudgement(time: Double, holdEndTime: Double, start: Judgement, config: JudgeConfig = .standard) -> Judgement? {
+        if time >= holdEndTime - config.upTolerance {
+            return nil
+        }
+        // A hold that started as Perfect still counts as Good when released
+        // early but not Bad when released just before the end.
+        return time >= holdEndTime - config.good ? .good : .bad
+    }
+}
+
 /// Running score, combo and judgement counts for play mode.
 public struct ScoreState: Equatable, Sendable {
     public var perfect = 0

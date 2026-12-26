@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import EditorCore
+import COgg
 
 /// Audio playback and the authoritative clock for chart time.
 ///
@@ -49,12 +50,16 @@ final class AudioEngine: ObservableObject {
         engine.connect(reverblessMixer, to: engine.mainMixerNode, format: nil)
     }
 
-    /// Load a music file. Supports everything AVFoundation can decode
-    /// (mp3, wav, m4a, caf, aiff). Ogg Vorbis is not decodable by AVFoundation;
-    /// the caller is told so explicitly instead of failing silently.
+    /// Load a music file. MP3 / WAV / M4A / CAF / AIFF are decoded by
+    /// AVFoundation; Ogg Vorbis is decoded by stb_vorbis and written to a
+    /// temporary WAV first, because AVFoundation cannot open OGG.
     func load(url: URL) throws {
+        var url = url
         let ext = url.pathExtension.lowercased()
-        if ext == "ogg" || ext == "opus" {
+        if ext == "ogg" {
+            url = try decodeOgg(url)
+        } else if ext == "opus" {
+            // stb_vorbis decodes Vorbis, not Opus.
             throw AudioError.unsupportedFormat(ext)
         }
         let opened = try AVAudioFile(forReading: url)
@@ -156,6 +161,54 @@ final class AudioEngine: ObservableObject {
     }
 
     // MARK: - Waveform
+
+    /// Decode an Ogg Vorbis file to a temporary WAV and return its URL.
+    private func decodeOgg(_ url: URL) throws -> URL {
+        guard let data = try? Data(contentsOf: url) else {
+            throw AudioError.unsupportedFormat("ogg")
+        }
+        var samples: UnsafeMutablePointer<Int16>?
+        var channels: Int32 = 0
+        var rate: Int32 = 0
+        var frames: Int32 = 0
+        let ok: Int32 = data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return phi_ogg_decode(base, raw.count, &samples, &channels, &rate, &frames)
+        }
+        guard ok == 1, let samples, channels > 0, rate > 0, frames > 0 else {
+            throw AudioError.unsupportedFormat("ogg")
+        }
+        defer { phi_ogg_free(samples) }
+        let ch = Int(channels)
+        let dataSize = Int(frames) * ch * MemoryLayout<Int16>.size
+        var out = Data(capacity: 44 + dataSize)
+        func le32(_ v: UInt32) {
+            var x = v.littleEndian
+            withUnsafeBytes(of: &x) { out.append(contentsOf: $0) }
+        }
+        func le16(_ v: UInt16) {
+            var x = v.littleEndian
+            withUnsafeBytes(of: &x) { out.append(contentsOf: $0) }
+        }
+        out.append(contentsOf: Array("RIFF".utf8))
+        le32(UInt32(36 + dataSize))
+        out.append(contentsOf: Array("WAVE".utf8))
+        out.append(contentsOf: Array("fmt ".utf8))
+        le32(16)
+        le16(1)                       // PCM
+        le16(UInt16(ch))
+        le32(UInt32(rate))
+        le32(UInt32(Int(rate) * ch * 2))
+        le16(UInt16(ch * 2))
+        le16(16)
+        out.append(contentsOf: Array("data".utf8))
+        le32(UInt32(dataSize))
+        out.append(Data(bytes: samples, count: dataSize))
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("phi-ogg-\(UUID().uuidString).wav")
+        try out.write(to: destination)
+        return destination
+    }
 
     /// Decode the waveform in the background and publish peaks on the main
     /// actor. The heavy work is `nonisolated` and returns only `[Float]`, so no

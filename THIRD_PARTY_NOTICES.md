@@ -24,3 +24,10 @@ under **GPL-3.0-only**.
 
 No source code from these projects is copied into the MIT-licensed Rust core
 or Swift app, except the shader files listed above.
+
+## stb_vorbis (App/COgg/stb_vorbis.inc)
+
+Ogg Vorbis decoder, public domain (dual-licensed MIT / public domain) by
+Sean Barrett and contributors. https://github.com/nothings/stb
+
+The wrapper in `App/COgg/ogg_decode.c` is part of this project (MIT).

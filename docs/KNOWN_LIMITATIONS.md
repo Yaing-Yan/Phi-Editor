@@ -20,7 +20,8 @@
 
 ### 音频
 
-- **Ogg Vorbis / Opus 不能播放**：AVFoundation 不解码 OGG。真实样本多数为 `.ogg`，播放前需要转成 mp3/wav。应用会给出明确错误而不是静默失败。
+- **Opus 不能播放**：`.ogg` 中的 Vorbis 由 stb_vorbis 解码后写成临时 WAV 播放（已在真实样本上验证解码）；`.opus`（Opus 编码）仍不支持，会给出明确错误。
+- OGG 解码在打开工程时同步执行（约 1 秒/首），大文件会短暂卡顿。
 - 波形为单精度峰值缓存（4096 桶），无多级缓存。
 - 无节拍器、无音频/输入校准 UI（`ImmersiveConfig.calibration` 字段存在但未在界面暴露）。
 

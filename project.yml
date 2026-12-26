@@ -52,6 +52,8 @@ targets:
     dependencies:
       - package: PhiEditorPackage
         product: EditorCore
+      - package: PhiEditorPackage
+        product: COgg
       - sdk: Metal.framework
       - sdk: MetalKit.framework
       - sdk: AVFoundation.framework

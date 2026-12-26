@@ -40,6 +40,7 @@ let package = Package(
         // xtool wants exactly one library product, hence the opt-in.
         if Context.environment["PHI_EXPORT_CORE_PRODUCT"] != nil {
             products.append(.library(name: "EditorCore", targets: ["EditorCore"]))
+            products.append(.library(name: "COgg", targets: ["COgg"]))
         }
         return products
     }(),
@@ -47,6 +48,14 @@ let package = Package(
         var targets: [Target] = [
             // C interface to the Rust core (`phi_call` / `phi_free`).
             .systemLibrary(name: "CPhiCore", path: "Core/include"),
+
+            // Ogg Vorbis decoder (stb_vorbis, public domain). AVFoundation
+            // does not decode OGG, which most real charts use.
+            .target(
+                name: "COgg",
+                path: "App/COgg",
+                publicHeadersPath: "include"
+            ),
 
             // Pure Swift logic: session wrapper, snapshot models, timeline
             // maths, judgement, immersive recording. No UIKit, so it is
@@ -70,7 +79,7 @@ let package = Package(
             // The iPadOS app: SwiftUI shell, Metal renderer, audio, editor UI.
             targets.append(.target(
                 name: "PhiEditor",
-                dependencies: ["EditorCore", "CPhiCore"],
+                dependencies: ["EditorCore", "CPhiCore", "COgg"],
                 path: "App/PhiEditor"
             ))
         }

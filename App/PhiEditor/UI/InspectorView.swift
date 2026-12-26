@@ -170,16 +170,31 @@ struct NoteInspector: View {
                     .pickerStyle(.segmented)
 
                     SectionHeader(title: "类型")
-                    Picker("类型", selection: Binding(
-                        get: { fields?.kind ?? 1 },
-                        set: { set("kind", ["kind": "value", "value": $0]) }
-                    )) {
-                        Text("Tap").tag(1)
-                        Text("Hold").tag(2)
-                        Text("Flick").tag(3)
-                        Text("Drag").tag(4)
+                    // RPE: 1 Tap / 2 Hold / 3 Flick / 4 Drag.
+                    // Official: 1 Tap / 2 Drag / 3 Hold / 4 Flick.
+                    if model.summary?.format == "phigros" {
+                        Picker("类型", selection: Binding(
+                            get: { fields?.kind ?? 1 },
+                            set: { set("kind", ["kind": "value", "value": $0]) }
+                        )) {
+                            Text("Tap").tag(1)
+                            Text("Drag").tag(2)
+                            Text("Hold").tag(3)
+                            Text("Flick").tag(4)
+                        }
+                        .pickerStyle(.segmented)
+                    } else {
+                        Picker("类型", selection: Binding(
+                            get: { fields?.kind ?? 1 },
+                            set: { set("kind", ["kind": "value", "value": $0]) }
+                        )) {
+                            Text("Tap").tag(1)
+                            Text("Hold").tag(2)
+                            Text("Flick").tag(3)
+                            Text("Drag").tag(4)
+                        }
+                        .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
                 } else {
                     Text(loadError ?? "读取中…").font(Design.tiny).foregroundStyle(Design.textFaint)
                 }
@@ -209,14 +224,25 @@ struct NoteInspector: View {
 
     private func set(_ field: String, _ payload: [String: Any]) {
         guard let note = model.selection.note else { return }
-        var value = payload["value"] ?? 0
-        if let kind = payload["kind"] as? String, kind == "beat" {
-            // Beats are written as triples by the core; a number is accepted too.
-            value = payload["value"] ?? 0
+        var fieldName = field
+        var value: Any = payload["value"] ?? 0
+        // Official stores ticks, not beats: time = beat*32, holdTime = (end-start)*32.
+        if model.summary?.format == "phigros" {
+            switch field {
+            case "startTime":
+                fieldName = "time"
+                value = (payload["value"] as? Double ?? 0) * 32.0
+            case "endTime":
+                guard let current = fields else { return }
+                fieldName = "holdTime"
+                value = ((payload["value"] as? Double ?? 0) - current.startBeat) * 32.0
+            default:
+                break
+            }
         }
         model.edit([
             "cmd": "set_note", "line": note.line, "index": note.index,
-            "field": field, "value": value,
+            "field": fieldName, "value": value,
         ])
         reload()
     }

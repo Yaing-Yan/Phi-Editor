@@ -320,6 +320,25 @@ fn set_note(doc: &mut ChartDocument, op: &Value) -> Result<()> {
                 .judge_line_list
                 .get_mut(line_index)
                 .ok_or_else(|| anyhow!("judge line {line_index} out of range"))?;
+            // Direction lives in which array the note is in, so it has to be
+            // handled before borrowing the note itself.
+            if field == "above" {
+                let want = value.as_bool().unwrap_or(true);
+                let in_above = note_index < line.notes_above.len();
+                if want != in_above {
+                    let note = if in_above {
+                        line.notes_above.remove(note_index)
+                    } else {
+                        line.notes_below.remove(note_index)
+                    };
+                    if want {
+                        line.notes_above.push(note);
+                    } else {
+                        line.notes_below.push(note);
+                    }
+                }
+                return Ok(());
+            }
             let note = line
                 .notes_above
                 .get_mut(note_index)
@@ -860,6 +879,27 @@ mod tests {
         let chart = doc.rpe.as_ref().unwrap();
         assert_eq!(chart.judge_line_list[0].event_layers[0].as_ref().unwrap().move_x_events.as_ref().unwrap()[0].easing_type, 4);
         assert_eq!(chart.bpm_list.len(), 2);
+    }
+
+    #[test]
+    fn official_note_direction_moves_between_arrays() {
+        let mut doc = ChartDocument::new_official();
+        {
+            let chart = doc.official.as_mut().unwrap();
+            chart.judge_line_list[0].notes_above.push(OfficialNote {
+                kind: 1,
+                time: 32.0,
+                ..Default::default()
+            });
+        }
+        apply_edit(
+            &mut doc,
+            &json!({"cmd":"set_note","line":0,"index":0,"field":"above","value":false}),
+        )
+        .unwrap();
+        let line = &doc.official.as_ref().unwrap().judge_line_list[0];
+        assert!(line.notes_above.is_empty());
+        assert_eq!(line.notes_below.len(), 1);
     }
 
     #[test]

@@ -31,7 +31,7 @@ targets:
       base:
         PRODUCT_NAME: PhiEditor
         PRODUCT_BUNDLE_IDENTIFIER: com.phieditor.app
-        INFOPLIST_FILE: App/Info.plist
+        INFOPLIST_FILE: App/Info.xcode.plist
         TARGETED_DEVICE_FAMILY: "2"
         SWIFT_VERSION: "6.0"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"

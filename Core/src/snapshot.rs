@@ -536,6 +536,19 @@ fn rpe_block_snapshot(index: usize, b: &RpeBlockArea, bpm: &BpmList, t: f64, asp
 // Official
 // ---------------------------------------------------------------------------
 
+/// Official `formatVersion` 1 packs move coordinates as integers:
+/// `x = (v - v % 1000) / 1000 / 880`, `y = (v % 1000) / 520`.
+/// Rust's `%` keeps the sign, matching the reference's C++ remainder.
+fn decode_v1_x(v: f64) -> f64 {
+    let p = v.round() as i64;
+    ((p - p % 1000) / 1000) as f64 / 880.0
+}
+
+fn decode_v1_y(v: f64) -> f64 {
+    let p = v.round() as i64;
+    (p % 1000) as f64 / 520.0
+}
+
 fn snapshot_official(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
     let Some(chart) = &doc.official else { return empty_snapshot(time, aspect, &BpmList::new(vec![(0.0, 120.0)])) };
     let first_bpm = chart.judge_line_list.first().map(|l| l.bpm).unwrap_or(120.0);
@@ -546,10 +559,26 @@ fn snapshot_official(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
         let r = official_seconds_per_tick(line.bpm);
         // With no events the reference's animation defaults to 0, which for
         // the position maps to the centre and for alpha to fully visible.
-        let x = eval_official(line.move_events.as_slice(), r, time, |e| (e.start, e.end)).map(|v| -1.0 + 2.0 * v).unwrap_or(0.0);
-        let y = eval_official(line.move_events.as_slice(), r, time, |e| (e.start2, e.end2))
-            .map(|v| -1.0 + 2.0 * v)
-            .unwrap_or(0.0)
+        // formatVersion 1 stores packed integers instead of 0..1 floats.
+        let v1 = chart.format_version == 1;
+        let x = eval_official(line.move_events.as_slice(), r, time, |e| {
+            if v1 {
+                (decode_v1_x(e.start), decode_v1_x(e.end))
+            } else {
+                (e.start, e.end)
+            }
+        })
+        .map(|v| -1.0 + 2.0 * v)
+        .unwrap_or(0.0);
+        let y = eval_official(line.move_events.as_slice(), r, time, |e| {
+            if v1 {
+                (decode_v1_y(e.start2), decode_v1_y(e.end2))
+            } else {
+                (e.start2, e.end2)
+            }
+        })
+        .map(|v| -1.0 + 2.0 * v)
+        .unwrap_or(0.0)
             / aspect;
         let rot = eval_official(line.rotate_events.as_slice(), r, time, |e| (e.start, e.end)).unwrap_or(0.0);
         let alpha = eval_official(line.disappear_events.as_slice(), r, time, |e| (e.start, e.end)).unwrap_or(1.0).clamp(0.0, 1.0);
@@ -928,6 +957,30 @@ mod tests {
         let s = snapshot(&doc, 0.0, 16.0 / 9.0);
         // 32 ticks at 120 bpm = 0.5s; note at 1 beat -> floor = 0.5 * 0.6 * 1.875 * ... 
         assert!((s.notes[0].x - 8.0 * OFFICIAL_NOTE_X).abs() < 1e-9);
+    }
+
+    #[test]
+    fn official_v1_packed_coordinates_decode() {
+        let mut doc = ChartDocument::new_official();
+        let chart = doc.official.as_mut().unwrap();
+        chart.format_version = 1;
+        // x = 440 / 880 = 0.5, y = 220 / 520.
+        let packed_x = 440 * 1000 + 220;
+        chart.judge_line_list[0].move_events.push(OfficialEvent {
+            start_time: 0.0,
+            end_time: 1000.0,
+            start: packed_x as f64,
+            end: packed_x as f64,
+            start2: packed_x as f64,
+            end2: packed_x as f64,
+            ..Default::default()
+        });
+        let s = snapshot(&doc, 0.0, 16.0 / 9.0);
+        // x = -1 + 2*0.5 = 0.
+        assert!(s.lines[0].x.abs() < 1e-9, "x = {}", s.lines[0].x);
+        // y = (-1 + 2*(220/520)) / aspect.
+        let expected = (-1.0 + 2.0 * (220.0 / 520.0)) / (16.0 / 9.0);
+        assert!((s.lines[0].y - expected).abs() < 1e-9, "y = {}", s.lines[0].y);
     }
 
     #[test]

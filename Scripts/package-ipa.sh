@@ -13,7 +13,12 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/Payload"
 cp -R "$APP" "$STAGE/Payload/$NAME"
+# Resolve the output path before changing directory: `zip` runs inside the
+# staging directory, so a relative OUT would be created there and then deleted
+# with the staging directory.
 mkdir -p "$(dirname "$OUT")"
+OUT_DIR="$(cd "$(dirname "$OUT")" && pwd)"
+OUT="$OUT_DIR/$(basename "$OUT")"
 rm -f "$OUT"
 ( cd "$STAGE" && zip -qry "$OUT" Payload )
 echo "packaged $OUT"

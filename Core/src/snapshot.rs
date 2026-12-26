@@ -58,6 +58,8 @@ pub struct LineSnapshot {
     pub alpha: f64,
     pub texture: String,
     pub is_gif: bool,
+    /// Progress (0..1) of the line's GIF texture from gifEvents.
+    pub gif: f64,
     pub text: String,
     pub is_text: bool,
     pub attach_ui: Option<String>,
@@ -246,6 +248,28 @@ fn ext_incline(ext: &Option<RpeExtendedEvents>, bpm: &BpmList, t: f64) -> f64 {
     value
 }
 
+/// GIF progress in 0..1 at `t` (default 0), from gifEvents.
+fn ext_progress(ext: &Option<RpeExtendedEvents>, bpm: &BpmList, t: f64) -> f64 {
+    let Some(ext) = ext else { return 0.0 };
+    let Some(events) = ext.gif_events.as_ref() else { return 0.0 };
+    let mut value = 0.0;
+    for e in events {
+        let st = bpm.time_beats(e.start_time.beats());
+        let en = bpm.time_beats(e.end_time.beats());
+        if t < st {
+            break;
+        }
+        if t <= en {
+            let p = if en > st { (t - st) / (en - st) } else { 1.0 };
+            let raw = *RPE_TWEEN_MAP.get(e.easing_type.clamp(0, 29) as usize).unwrap_or(&2);
+            let curve = TWEEN_FUNCTIONS[raw as usize](p.clamp(0.0, 1.0));
+            return (e.start + curve * (e.end - e.start)).clamp(0.0, 1.0);
+        }
+        value = e.end;
+    }
+    value.clamp(0.0, 1.0)
+}
+
 fn ext_text(ext: &Option<RpeExtendedEvents>, bpm: &BpmList, t: f64) -> (String, bool) {
     let Some(ext) = ext else { return (String::new(), false) };
     let Some(events) = ext.text_events.as_ref() else { return (String::new(), false) };
@@ -414,6 +438,7 @@ fn snapshot_rpe(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
             alpha,
             texture: line.texture.clone(),
             is_gif,
+            gif: ext_progress(&line.extended, b, time),
             text,
             is_text,
             attach_ui: attach,
@@ -639,6 +664,7 @@ fn snapshot_official(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
             alpha,
             texture: "line.png".into(),
             is_gif: false,
+            gif: 0.0,
             text: String::new(),
             is_text: false,
             attach_ui: None,
@@ -805,6 +831,7 @@ fn snapshot_pec(doc: &ChartDocument, time: f64, aspect: f64) -> Snapshot {
             alpha,
             texture: "line.png".into(),
             is_gif: false,
+            gif: 0.0,
             text: String::new(),
             is_text: false,
             attach_ui: None,
@@ -1022,6 +1049,33 @@ mod tests {
         // y = (-1 + 2*(220/520)) / aspect.
         let expected = (-1.0 + 2.0 * (220.0 / 520.0)) / (16.0 / 9.0);
         assert!((s.lines[0].y - expected).abs() < 1e-9, "y = {}", s.lines[0].y);
+    }
+
+    #[test]
+    fn gif_progress_follows_gif_events() {
+        let mut doc = rpe_doc();
+        let chart = doc.rpe.as_mut().unwrap();
+        chart.judge_line_list[0].is_gif = true;
+        chart.judge_line_list[0].extended = Some(RpeExtendedEvents {
+            gif_events: Some(vec![RpeEvent {
+                start: 0.0,
+                end: 1.0,
+                start_time: TripleValue::Number(0.0),
+                end_time: TripleValue::Number(4.0),
+                easing_type: 1,
+                easing_left: 0.0,
+                easing_right: 1.0,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        });
+        // Linear easing: half-way through the event -> 0.5.
+        let s = snapshot(&doc, 1.0, 16.0 / 9.0);
+        assert!(s.lines[0].is_gif);
+        assert!((s.lines[0].gif - 0.5).abs() < 1e-6, "gif = {}", s.lines[0].gif);
+        // Before the event: 0.
+        let s0 = snapshot(&doc, 0.0, 16.0 / 9.0);
+        assert!(s0.lines[0].gif.abs() < 1e-6);
     }
 
     #[test]

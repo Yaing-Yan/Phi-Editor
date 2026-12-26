@@ -45,6 +45,8 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
 
     /// Where the background image lives, so it can be reloaded on change.
     private var backgroundTexture: MTLTexture?
+    /// Frame count per decoded GIF texture (keyed by the package path).
+    private var gifFrameCounts: [String: Int] = [:]
 
     init?(device: MTLDevice) {
         guard let queue = device.makeCommandQueue() else { return nil }
@@ -54,6 +56,26 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         buildPipeline()
         whiteTexture = makeSolidTexture(color: SIMD4<Float>(1, 1, 1, 1))
         buildProceduralTextures()
+    }
+
+    // MARK: - GIF
+
+    /// Decode a GIF into per-frame textures keyed `gif:<name>:<index>`.
+    func loadGif(name: String, data: Data) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return }
+        let count = CGImageSourceGetCount(source)
+        guard count > 0 else { return }
+        let loader = MTKTextureLoader(device: device)
+        var frames = 0
+        for index in 0..<count {
+            guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { continue }
+            let options: [MTKTextureLoader.Option: Any] = [.SRGB: false, .origin: MTKTextureLoader.Origin.topLeft]
+            if let texture = try? loader.newTexture(cgImage: image, options: options) {
+                textures["gif:\(name):\(frames)"] = texture
+                frames += 1
+            }
+        }
+        gifFrameCounts[name] = frames
     }
 
     // MARK: - Setup
@@ -270,9 +292,15 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
                     Float(line.color.count > 2 ? line.color[2] : 1),
                     Float(line.alpha)
                 )
+                // A GIF line draws the frame selected by gifEvents progress.
+                var textureKey = "line"
+                if line.isGif, let count = gifFrameCounts[line.texture], count > 0 {
+                    let index = min(count - 1, max(0, Int(line.gif * Double(count))))
+                    textureKey = "gif:\(line.texture):\(index)"
+                }
                 let start = vertices.count
-                appendQuad(center: center, half: half, rotation: Float(line.rotation * .pi / 180), color: color, texture: "line")
-                batches.append(("line", start, vertices.count - start))
+                appendQuad(center: center, half: half, rotation: Float(line.rotation * .pi / 180), color: color, texture: textureKey)
+                batches.append((textureKey, start, vertices.count - start))
             }
         }
 

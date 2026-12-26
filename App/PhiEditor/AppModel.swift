@@ -261,6 +261,7 @@ final class AppModel: ObservableObject {
             loadAudio()
             refreshTimeline()
             refreshSnapshot(force: true)
+            loadGifTextures()
             canUndo = false
             canRedo = false
             toast = "已打开 \(summary.formatLabel) 谱面"
@@ -335,6 +336,16 @@ final class AppModel: ObservableObject {
         } else {
             backgroundImage = nil
             renderer?.setBackground(nil)
+        }
+    }
+
+    /// Decode every GIF in the package so `isGif` lines can draw their frames.
+    private func loadGifTextures() {
+        guard let entries = try? session.entries() else { return }
+        for name in entries where name.lowercased().hasSuffix(".gif") {
+            if let data = try? session.readEntry(name: name) {
+                renderer?.loadGif(name: name, data: data)
+            }
         }
     }
 

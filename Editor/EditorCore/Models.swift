@@ -71,6 +71,8 @@ public struct LineSnapshot: Codable, Identifiable, Sendable {
     public var alpha: Double
     public var texture: String
     public var isGif: Bool
+    /// GIF frame progress (0..1) from gifEvents.
+    public var gif: Double
     public var text: String
     public var isText: Bool
     public var attachUI: String?

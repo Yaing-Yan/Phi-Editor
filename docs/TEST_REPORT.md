@@ -44,6 +44,8 @@ Build unsigned IPA — success（run 51943426703）
     OK: Phi-Editor-unsigned.ipa is a valid unsigned device IPA
 ```
 
+最近一次构建：run 51949458319（视频背景 + GIF），`OK: valid unsigned device IPA`。
+
 产物在本机重新校验通过：`Payload/PhiEditor.app`，`PhiEditor` 为 arm64 Mach-O（5.27 MB），
 `Info.plist` 含 `CFBundleIdentifier=com.phieditor.app`、横屏方向、`MinimumOSVersion=17.0`，
 含 `Assets.car` 与 iPad 图标（76×76@2x）。

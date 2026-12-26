@@ -491,10 +491,18 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
     }
 
     private func buildEffects() {
-        let source = Self.loadEffectSource()
-        guard !source.isEmpty,
-              let library = try? device.makeLibrary(source: source, options: nil)
-        else { return }
+        // Xcode compiles .metal into default.metallib; the raw .metal source
+        // is not in the bundle. Fall back to compiling the source when a
+        // package copies the .metal file as data instead.
+        let library: MTLLibrary
+        if let compiled = try? device.makeDefaultLibrary(bundle: Bundle.main) {
+            library = compiled
+        } else if let source = Self.loadEffectSource(), !source.isEmpty,
+                  let built = try? device.makeLibrary(source: source, options: nil) {
+            library = built
+        } else {
+            return
+        }
         let vertex = library.makeFunction(name: "fx_vertex")
         func make(_ name: String) -> MTLRenderPipelineState? {
             guard let fragment = library.makeFunction(name: name) else { return nil }

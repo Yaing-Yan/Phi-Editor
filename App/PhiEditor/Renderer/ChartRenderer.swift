@@ -556,6 +556,19 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
 
         let resolution = SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height))
         ensureOffscreen(SIMD2<Int>(Int(resolution.x), Int(resolution.y)))
+        // Every frame now goes through the offscreen scene so the block material
+        // and the post-processing chain can read it. If the effect library could
+        // not be built there is no passthrough shader, so fall back to drawing
+        // the chart straight onto the drawable (flat block quads, no effects).
+        if fxPassThrough == nil {
+            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) {
+                encodeScene(into: enc, batches: buildVertices())
+                enc.endEncoding()
+            }
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            return
+        }
         guard let a = offscreenA, let b = offscreenB else {
             commandBuffer.present(drawable)
             commandBuffer.commit()

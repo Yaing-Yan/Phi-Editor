@@ -69,57 +69,132 @@ struct PlayView: View {
     // MARK: - HUD
 
     private func hud(size: CGSize) -> some View {
-        VStack {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: "%07d", Int(score.accuracy * 1_000_000)))
-                        .font(Design.playFont(30))
-                        .foregroundStyle(Design.text)
-                    Text(String(format: "%.2f%%", score.accuracy * 100))
-                        .font(Design.playFont(14))
-                        .foregroundStyle(Design.textDim)
+        // Layout follows Phi-TKC's gameplay HUD: pause top-left, score top-right
+        // with the accuracy under it, combo centred near the top, song name
+        // bottom-left and the difficulty bottom-right. The judgement counters
+        // and editor controls are ours (Phi-TKC has no such row).
+        ZStack {
+            // Top progress bar.
+            VStack {
+                GeometryReader { proxy in
+                    let total = max(model.audio.duration, 1e-6)
+                    let progress = min(1, max(0, model.time / total))
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.white.opacity(0.12))
+                        Rectangle().fill(Design.accent.opacity(0.85))
+                            .frame(width: proxy.size.width * progress)
+                    }
                 }
+                .frame(height: 3)
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("\(score.combo)").font(Design.playFont(26))
-                        .foregroundStyle(Design.accent)
-                    Text("COMBO").font(Design.playFont(12)).foregroundStyle(Design.textFaint)
-                }
             }
-            Spacer()
-            HStack(spacing: 14) {
-                count("Perfect", score.perfect, Design.accent)
-                count("Good", score.good, Design.ok)
-                count("Bad", score.bad, Design.warn)
-                count("Miss", score.miss, Design.danger)
-            }
-            .padding(.bottom, 6)
-            if let lastJudgement, Date().timeIntervalSince(lastJudgementDate) < 0.5 {
-                Text(lastJudgement.label)
-                    .font(Design.playFont(18))
-                    .foregroundStyle(lastJudgement == .perfect ? Design.accent : Design.textDim)
-            }
-            HStack(spacing: 10) {
-                Button { showPause = true; model.pause() } label: {
-                    Label("暂停", systemImage: "pause.fill")
+
+            // Pause (top-left).
+            VStack {
+                HStack {
+                    Button { showPause = true; model.pause() } label: {
+                        HStack(spacing: 3) {
+                            RoundedRectangle(cornerRadius: 1).frame(width: 5, height: 17)
+                            RoundedRectangle(cornerRadius: 1).frame(width: 5, height: 17)
+                        }
+                        .foregroundStyle(Design.text.opacity(0.85))
+                        .padding(8)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
                 }
-                .buttonStyle(SecondaryButtonStyle())
-                Toggle(isOn: $autoPlay) {
-                    Text("AutoPlay").font(Design.label).foregroundStyle(Design.text)
-                }
-                .toggleStyle(.switch)
-                .scaleEffect(0.8)
-                Button {
-                    model.pause()
-                    dismiss()
-                } label: {
-                    Label("返回编辑器", systemImage: "chevron.left")
-                }
-                .buttonStyle(SecondaryButtonStyle())
+                .padding(.leading, 8)
+                .padding(.top, 10)
+                Spacer()
             }
-            .padding(.bottom, 12)
+
+            // Score (top-right) + accuracy under it.
+            VStack {
+                HStack {
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(String(format: "%07d", Int(score.accuracy * 1_000_000)))
+                            .font(Design.playFont(34))
+                            .foregroundStyle(Design.text)
+                        Text(String(format: "%.2f%%", score.accuracy * 100))
+                            .font(Design.playFont(16))
+                            .foregroundStyle(Color.white.opacity(0.7))
+                    }
+                }
+                .padding(.trailing, 18)
+                .padding(.top, 8)
+                Spacer()
+            }
+
+            // Combo (centred, upper third).
+            VStack {
+                Text("\(score.combo)")
+                    .font(Design.playFont(44))
+                    .foregroundStyle(Design.text)
+                    .opacity(score.combo >= 3 ? 1 : 0)
+                Text("COMBO")
+                    .font(Design.playFont(15))
+                    .foregroundStyle(Color.white.opacity(0.6))
+                    .opacity(score.combo >= 3 ? 1 : 0)
+                Spacer()
+            }
+            .padding(.top, 74)
+
+            // Judgement counts + last judgement (editor-only row).
+            VStack {
+                Spacer()
+                if let lastJudgement, Date().timeIntervalSince(lastJudgementDate) < 0.5 {
+                    Text(lastJudgement.label)
+                        .font(Design.playFont(20))
+                        .foregroundStyle(lastJudgement == .perfect ? Design.accent : Design.textDim)
+                        .padding(.bottom, 4)
+                }
+                HStack(spacing: 14) {
+                    count("Perfect", score.perfect, Design.accent)
+                    count("Good", score.good, Design.ok)
+                    count("Bad", score.bad, Design.warn)
+                    count("Miss", score.miss, Design.danger)
+                }
+                HStack(spacing: 10) {
+                    Toggle(isOn: $autoPlay) {
+                        Text("AutoPlay").font(Design.label).foregroundStyle(Design.text)
+                    }
+                    .toggleStyle(.switch)
+                    .scaleEffect(0.8)
+                    Button {
+                        model.pause()
+                        dismiss()
+                    } label: {
+                        Label("返回编辑器", systemImage: "chevron.left")
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
+                .padding(.top, 4)
+                .padding(.bottom, 10)
+            }
+
+            // Song name (bottom-left) and level (bottom-right).
+            VStack {
+                Spacer()
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(model.summary?.name ?? "")
+                            .font(Design.playFont(18))
+                            .foregroundStyle(Design.text)
+                        Text(model.summary?.composer ?? "")
+                            .font(Design.playFont(11))
+                            .foregroundStyle(Color.white.opacity(0.55))
+                    }
+                    Spacer()
+                    Text(model.summary?.level ?? "")
+                        .font(Design.playFont(18))
+                        .foregroundStyle(Design.text)
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 46)
+            }
         }
-        .padding(20)
+        .padding(.top, 3)
     }
 
     private func count(_ title: String, _ value: Int, _ color: Color) -> some View {

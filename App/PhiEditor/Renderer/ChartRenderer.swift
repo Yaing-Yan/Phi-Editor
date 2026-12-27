@@ -431,14 +431,14 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
             let rows = max(1, info.hitFx.1)
             let frames = columns * rows
             let duration = Double(info.hitFxDuration)
-            let now = snapshot?.time ?? 0
+            let now = snapshot.time
             hitEffects.removeAll { now - $0.start > duration }
             let frameW = 1 / Float(columns)
             let frameH = 1 / Float(rows)
             for effect in hitEffects {
                 let age = now - effect.start
                 guard age >= 0, age <= duration else { continue }
-                let progress = Float(age / max(duration, 1e-6))
+                let progress: Float = Float(age / max(duration, 1e-6))
                 let frame = min(frames - 1, Int(progress * Float(frames)))
                 let column = frame % columns
                 let row = frame / columns
@@ -474,7 +474,7 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
     private func appendHold(_ note: NoteSnapshot, batches: inout [(String, Int, Int)]) {
         guard let texture = resPack?.hold else { return }
         let info = resPack?.info ?? ResPackInfo()
-        let half = Float(ResPackStyle.noteWidthBase * note.scaleX)
+        let half = ResPackStyle.noteWidthBase * Float(note.scaleX)
         let headPixels = Float(info.holdAtlas.1)
         let tailPixels = Float(info.holdAtlas.0)
         // Reference cap height = slicePixels * noteWidth / textureWidth.
@@ -706,12 +706,10 @@ final class ChartRenderer: NSObject, MTKViewDelegate {
         uniforms.count = Int32(min(blockZones.count, 32))
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<BlockUniforms>.stride, index: 0)
+        let count = Int(uniforms.count)
         blockZones.withUnsafeBytes { raw in
-            if let base = raw.baseAddress, blockZones.count >= 32 {
-                encoder.setFragmentBytes(base, length: MemoryLayout<BlockZone>.stride * 32, index: 1)
-            } else if let base = raw.baseAddress {
-                encoder.setFragmentBytes(base, length: MemoryLayout<BlockZone>.stride * blockZones.count, index: 1)
-            }
+            guard let base = raw.baseAddress, count > 0 else { return }
+            encoder.setFragmentBytes(base, length: MemoryLayout<BlockZone>.stride * count, index: 1)
         }
         encoder.setFragmentTexture(scene, index: 0)
         encoder.setFragmentTexture(noise, index: 1)
